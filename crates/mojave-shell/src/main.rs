@@ -7,11 +7,12 @@ mod tile_layout;
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: mojave-shell [--preview [--live] [--speed N] [--at HH:MM] [--screenshot FILE [--delay MS]]]
+usage: mojave-shell [--preview [--live] [--greeter] [--speed N] [--at HH:MM] [--screenshot FILE [--delay MS]]]
 
   (no flags)        run the statusbar for a real session (bspwm on FreeBSD)
   --preview         simulate the complete desktop in a window
   --live            preview with this machine's live data instead of simulated hardware
+  --greeter         start at the login screen (mock login)
   --speed N         time-lapse: run the preview clock N times faster (e.g. 600)
   --at HH:MM        start the preview clock at this time of day
   --screenshot FILE render the preview to a PNG after --delay ms (default 2500), then quit
@@ -25,12 +26,14 @@ fn parse_hhmm(s: &str) -> Option<f64> {
 
 fn main() -> ExitCode {
     let mut preview = false;
-    let mut opts = preview::Options { live: false, speed: None, at: None, screenshot: None, delay_ms: 2500 };
+    let mut opts =
+        preview::Options { live: false, greeter: false, speed: None, at: None, screenshot: None, delay_ms: 2500 };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--preview" => preview = true,
             "--live" => opts.live = true,
+            "--greeter" => opts.greeter = true,
             "--speed" => match args.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0) {
                 Some(v) => opts.speed = Some(v),
                 None => return usage_error("--speed needs a positive number"),
@@ -54,8 +57,9 @@ fn main() -> ExitCode {
             other => return usage_error(&format!("unknown argument `{other}`")),
         }
     }
-    if !preview && (opts.live || opts.speed.is_some() || opts.at.is_some() || opts.screenshot.is_some()) {
-        return usage_error("--live, --speed, --at and --screenshot only apply to --preview");
+    if !preview && (opts.live || opts.greeter || opts.speed.is_some() || opts.at.is_some() || opts.screenshot.is_some())
+    {
+        return usage_error("--live, --greeter, --speed, --at and --screenshot only apply to --preview");
     }
     let code = if preview { preview::run(opts) } else { session::run() };
     if code == gtk::glib::ExitCode::SUCCESS { ExitCode::SUCCESS } else { ExitCode::FAILURE }

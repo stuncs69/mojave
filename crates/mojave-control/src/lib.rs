@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use mojave_core::config::PowerProfile;
+use mojave_core::config::{Action, PowerProfile};
 use mojave_core::ipc::Event;
 use mojave_core::phase::{AppearanceMode, Phase};
 use mojave_core::system::{BatteryInfo, BatteryState, LinkKind, NetworkState, WifiNetwork};
@@ -850,6 +850,11 @@ fn session_bar(ctx: &Ctx, err: &ErrorLine, root: &gtk::Box) -> gtk::Stack {
 }
 
 fn run_session(ctx: &Ctx, err: &ErrorLine, action: SessionAction) {
+    if action == SessionAction::Logout {
+        ctx.dismiss_overlays();
+        ctx.perform(Action::Logout);
+        return;
+    }
     let power = ctx.platform.power.clone();
     let (ctx, err) = (ctx.clone(), err.clone());
     ctx.dismiss_overlays();

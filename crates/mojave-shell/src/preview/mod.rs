@@ -12,7 +12,11 @@ use mojave_core::config::{Action, Keybinding};
 use mojave_core::notify::{NewNotification, Urgency};
 use mojave_core::phase::AppearanceMode;
 use mojave_core::system::BatteryState;
+use mojave_greet::GreeterOptions;
+use mojave_greet::backend::MockBackend;
+use mojave_greet::users::User;
 use mojave_platform::Platform;
+use mojave_platform::desktop_entry::SessionEntry;
 use mojave_ui::wallpaper::WallpaperView;
 use mojave_ui::widgets::vbox;
 use mojave_ui::{Ctx, Host, daemon, format, standalone};
@@ -23,6 +27,7 @@ use wm::{AppKind, Wm};
 
 pub struct Options {
     pub live: bool,
+    pub greeter: bool,
     pub speed: Option<f64>,
     pub at: Option<f64>,
     pub screenshot: Option<String>,
@@ -45,6 +50,8 @@ struct PreviewHost {
     bar: Rc<Bar>,
     launcher: mojave_launcher::Launcher,
     launcher_layer: gtk::Revealer,
+    greeter: mojave_greet::Greeter,
+    greeter_layer: gtk::Revealer,
 }
 
 impl PreviewHost {
@@ -63,6 +70,14 @@ impl PreviewHost {
     fn open(&self, kind: AppKind) {
         self.set_launcher(false);
         open_app(&self.ctx, &self.wm, kind);
+    }
+
+    fn show_greeter(&self) {
+        self.set_launcher(false);
+        self.bar.popdown();
+        self.greeter.reset();
+        self.greeter_layer.set_can_target(true);
+        self.greeter_layer.set_reveal_child(true);
     }
 }
 
@@ -92,6 +107,7 @@ impl Host for PreviewHost {
                 let next = self.ctx.theme.appearance().state.dominant().next();
                 self.ctx.config.update(|c| c.appearance.mode = AppearanceMode::Fixed(next));
             }
+            Action::Logout => self.show_greeter(),
             Action::Exec(cmd) => standalone::spawn_shell(cmd),
         }
     }
@@ -201,6 +217,31 @@ fn build(app: &gtk::Application, opts: &Options) {
     popups.set_margin_top(ctx.config.get().bar.height as i32 + 8);
     popups.set_margin_end(8);
     overlay.add_overlay(&popups);
+
+    let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
+    let greeter = mojave_greet::build(
+        &ctx,
+        GreeterOptions {
+            backend: Rc::new(MockBackend::new(vec![user.clone()], "mojave")),
+            users: vec![User { name: user, full_name: None }],
+            sessions: vec![SessionEntry {
+                id: "mojave".into(),
+                name: "Mojave".into(),
+                comment: None,
+                exec: "mojave-session".into(),
+            }],
+            state_path: None,
+            hint: Some("Preview: password is “mojave”.".into()),
+        },
+    );
+    let greeter_layer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .transition_duration(220)
+        .child(&greeter.widget)
+        .reveal_child(opts.greeter)
+        .can_target(opts.greeter)
+        .build();
+    overlay.add_overlay(&greeter_layer);
     window.set_child(Some(&overlay));
 
     let host = Rc::new(PreviewHost {
@@ -209,8 +250,15 @@ fn build(app: &gtk::Application, opts: &Options) {
         bar: bar.clone(),
         launcher,
         launcher_layer: launcher_layer.clone(),
+        greeter,
+        greeter_layer: greeter_layer.clone(),
     });
     ctx.set_host(host.clone());
+    let layer = greeter_layer.clone();
+    host.greeter.connect_done(move || {
+        layer.set_reveal_child(false);
+        layer.set_can_target(false);
+    });
 
     let h = host.clone();
     host.launcher.connect_done(move || h.set_launcher(false));

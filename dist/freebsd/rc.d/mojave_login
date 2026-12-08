@@ -1,0 +1,21 @@
+#!/bin/sh
+
+# PROVIDE: mojave_login
+# REQUIRE: LOGIN
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name=mojave_login
+rcvar=mojave_login_enable
+
+load_rc_config $name
+
+: ${mojave_login_enable:=NO}
+
+pidfile=/var/run/${name}.pid
+procname=/usr/local/sbin/mojave-login
+command=/usr/sbin/daemon
+command_args="-f -o /var/log/mojave-login.log -p ${pidfile} ${procname}"
+
+run_rc_command "$1"

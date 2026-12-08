@@ -751,6 +751,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "mojave-greet"
+version = "0.1.0"
+dependencies = [
+ "gtk4",
+ "libc",
+ "mojave-core",
+ "mojave-platform",
+ "mojave-ui",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "mojave-launcher"
 version = "0.1.0"
 dependencies = [
@@ -760,6 +773,18 @@ dependencies = [
  "mojave-theme",
  "mojave-ui",
  "serde",
+ "toml",
+]
+
+[[package]]
+name = "mojave-login"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "mojave-core",
+ "serde",
+ "serde_json",
+ "tokio",
  "toml",
 ]
 
@@ -814,6 +839,7 @@ dependencies = [
  "mojave-control",
  "mojave-core",
  "mojave-files",
+ "mojave-greet",
  "mojave-launcher",
  "mojave-monitor",
  "mojave-notify",

@@ -183,6 +183,7 @@ pub enum Action {
     Close,
     ToggleMonocle,
     NextPhase,
+    Logout,
     Exec(String),
 }
 
@@ -203,6 +204,7 @@ impl Action {
             Action::Close => "Close window".into(),
             Action::ToggleMonocle => "Toggle monocle".into(),
             Action::NextPhase => "Next appearance phase".into(),
+            Action::Logout => "Log out".into(),
             Action::Exec(cmd) => format!("Run `{cmd}`"),
         }
     }

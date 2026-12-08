@@ -161,6 +161,7 @@ enum ActionName {
     Close,
     Monocle,
     NextPhase,
+    Logout,
     Workspace,
 }
 
@@ -229,6 +230,7 @@ fn action(name: ActionName, n: Option<u32>) -> Res<Action> {
         ActionName::Close => Action::Close,
         ActionName::Monocle => Action::ToggleMonocle,
         ActionName::NextPhase => Action::NextPhase,
+        ActionName::Logout => Action::Logout,
         ActionName::Workspace => match n {
             Some(n @ 1..) => Action::Workspace(n),
             _ => return Err("usage: mojavectl action workspace N (N ≥ 1)".into()),
@@ -614,6 +616,7 @@ mod tests {
     #[test]
     fn actions_map() {
         assert_eq!(action(ActionName::Monocle, None), Ok(Action::ToggleMonocle));
+        assert_eq!(action(ActionName::Logout, None), Ok(Action::Logout));
         assert_eq!(action(ActionName::Workspace, Some(3)), Ok(Action::Workspace(3)));
         assert!(action(ActionName::Workspace, None).is_err());
         assert!(action(ActionName::Workspace, Some(0)).is_err());

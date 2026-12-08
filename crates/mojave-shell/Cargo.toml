@@ -16,5 +16,6 @@ mojave-control.workspace = true
 mojave-notify.workspace = true
 mojave-files.workspace = true
 mojave-monitor.workspace = true
+mojave-greet.workspace = true
 gtk.workspace = true
 async-channel.workspace = true

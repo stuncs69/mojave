@@ -1,0 +1,75 @@
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::Deserialize;
+
+pub const DEFAULT_PATH: &str = "/usr/local/etc/mojave/login.toml";
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LoginConfig {
+    pub vt: u32,
+    pub display: u32,
+    pub xorg: String,
+    pub xorg_args: Vec<String>,
+    pub greeter: Vec<String>,
+    pub greeter_user: String,
+    pub pam_service: String,
+    pub autologin_user: Option<String>,
+    pub autologin_command: Vec<String>,
+}
+
+impl Default for LoginConfig {
+    fn default() -> Self {
+        LoginConfig {
+            vt: 9,
+            display: 0,
+            xorg: "/usr/local/bin/Xorg".into(),
+            xorg_args: vec!["-nolisten".into(), "tcp".into()],
+            greeter: vec!["/usr/local/bin/mojave-greet".into()],
+            greeter_user: "_mojave".into(),
+            pam_service: "mojave".into(),
+            autologin_user: None,
+            autologin_command: vec!["/usr/local/bin/mojave-session".into()],
+        }
+    }
+}
+
+impl LoginConfig {
+    pub fn parse(text: &str) -> Result<LoginConfig, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn load(path: &Path) -> Result<LoginConfig, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(LoginConfig::default()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_file_gives_defaults() {
+        assert_eq!(LoginConfig::parse("").unwrap(), LoginConfig::default());
+    }
+
+    #[test]
+    fn parses_autologin_user() {
+        let cfg = LoginConfig::parse("autologin_user = \"tim\"\nvt = 7\n").unwrap();
+        assert_eq!(cfg.autologin_user.as_deref(), Some("tim"));
+        assert_eq!(cfg.vt, 7);
+        assert_eq!(cfg.greeter_user, "_mojave");
+    }
+
+    #[test]
+    fn shipped_config_matches_defaults() {
+        let shipped = include_str!("../../../dist/freebsd/login.toml");
+        assert_eq!(LoginConfig::parse(shipped).unwrap(), LoginConfig::default());
+    }
+}

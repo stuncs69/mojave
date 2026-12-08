@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=XSession
+Name=Mojave
+Comment=Mojave Adaptive desktop
+Exec=/usr/local/bin/mojave-session

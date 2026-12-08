@@ -20,6 +20,7 @@ pub fn action_command(action: &Action, config: &Config) -> String {
         Action::Close => "bspc node -c".into(),
         Action::ToggleMonocle => "bspc desktop -l next".into(),
         Action::NextPhase => "mojavectl phase next".into(),
+        Action::Logout => "bspc quit".into(),
         Action::Exec(cmd) => cmd.clone(),
     }
 }

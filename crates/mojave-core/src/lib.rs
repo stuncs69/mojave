@@ -1,4 +1,5 @@
 pub mod config;
+pub mod greet;
 pub mod ipc;
 pub mod notify;
 pub mod paths;

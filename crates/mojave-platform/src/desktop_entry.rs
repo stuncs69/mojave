@@ -102,6 +102,87 @@ pub fn scan(dirs: &[PathBuf]) -> Vec<AppEntry> {
     apps
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionEntry {
+    pub id: String,
+    pub name: String,
+    pub comment: Option<String>,
+    pub exec: String,
+}
+
+pub const SESSION_DIRS: [&str; 2] = ["/usr/local/share/xsessions", "/usr/share/xsessions"];
+
+pub fn parse_session(id: &str, text: &str) -> Option<SessionEntry> {
+    let mut in_main = false;
+    let mut kind = None;
+    let mut name = String::new();
+    let mut comment = None;
+    let mut exec = None;
+    let mut hidden = false;
+
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if line.starts_with('[') {
+            in_main = line == "[Desktop Entry]";
+            continue;
+        }
+        if !in_main {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let key = key.trim_end();
+        let value = value.trim_start();
+        match key {
+            "Type" => kind = Some(value.to_owned()),
+            "Name" => name = unescape(value),
+            "Comment" => comment = non_empty(unescape(value)),
+            "Exec" => exec = Some(unescape(value)),
+            "NoDisplay" | "Hidden" => hidden |= value == "true",
+            _ => {}
+        }
+    }
+
+    if !matches!(kind.as_deref(), None | Some("XSession" | "Application")) || hidden || name.is_empty() {
+        return None;
+    }
+    let exec = strip_field_codes(&exec?);
+    (!exec.is_empty()).then(|| SessionEntry { id: id.to_owned(), name, comment, exec })
+}
+
+pub fn scan_sessions(dirs: &[PathBuf]) -> Vec<SessionEntry> {
+    let mut seen = HashSet::new();
+    let mut sessions = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else { continue };
+        let mut files: Vec<PathBuf> =
+            entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "desktop")).collect();
+        files.sort();
+        for path in files {
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(str::to_owned) else { continue };
+            if !seen.insert(id.clone()) {
+                continue;
+            }
+            if let Ok(text) = fs::read_to_string(&path)
+                && let Some(session) = parse_session(&id, &text)
+            {
+                sessions.push(session);
+            }
+        }
+    }
+    sessions.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.id.cmp(&b.id)));
+    sessions
+}
+
+pub fn session_dirs() -> Vec<PathBuf> {
+    match std::env::var("MOJAVE_SESSION_DIRS") {
+        Ok(list) if !list.is_empty() => list.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect(),
+        _ => SESSION_DIRS.map(PathBuf::from).to_vec(),
+    }
+}
+
 fn collect(root: &Path, dir: &Path, depth: usize, out: &mut Vec<(String, PathBuf)>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
@@ -309,5 +390,49 @@ Icon=other
         fs::remove_dir_all(&base).unwrap();
         let ids: Vec<_> = apps.iter().map(|a| a.id.as_str()).collect();
         assert_eq!(ids, ["browser.desktop", "kde-konsole.desktop", "zathura.desktop"]);
+    }
+
+    #[test]
+    fn parses_xsession_entries() {
+        let text = "[Desktop Entry]\nType=XSession\nName=Xfce\nComment=Classic desktop\nExec=startxfce4 %U\n";
+        let session = parse_session("xfce", text).unwrap();
+        assert_eq!(
+            session,
+            SessionEntry {
+                id: "xfce".into(),
+                name: "Xfce".into(),
+                comment: Some("Classic desktop".into()),
+                exec: "startxfce4".into()
+            }
+        );
+        assert!(parse_session("x", "[Desktop Entry]\nName=X\nExec=x\n").is_some());
+        assert!(parse_session("x", "[Desktop Entry]\nType=Link\nName=X\nExec=x\n").is_none());
+    }
+
+    #[test]
+    fn rejects_hidden_sessions_and_missing_exec() {
+        assert!(parse_session("x", "[Desktop Entry]\nType=XSession\nName=X\nExec=x\nHidden=true\n").is_none());
+        assert!(parse_session("x", "[Desktop Entry]\nType=XSession\nName=X\n").is_none());
+        assert!(parse_session("x", "[Desktop Entry]\nType=XSession\nName=X\nExec=%U\n").is_none());
+        assert!(parse_session("x", "[Desktop Entry]\nType=XSession\nExec=x\n").is_none());
+    }
+
+    #[test]
+    fn scan_sessions_first_dir_wins() {
+        let base = std::env::temp_dir().join(format!("mojave-xsessions-{}", std::process::id()));
+        let local = base.join("local");
+        let system = base.join("system");
+        fs::create_dir_all(&local).unwrap();
+        fs::create_dir_all(&system).unwrap();
+        let entry = |name: &str, exec: &str| format!("[Desktop Entry]\nType=XSession\nName={name}\nExec={exec}\n");
+        fs::write(local.join("mojave.desktop"), entry("Mojave", "/usr/local/bin/mojave-session")).unwrap();
+        fs::write(system.join("mojave.desktop"), entry("Old Mojave", "old-session")).unwrap();
+        fs::write(system.join("bspwm.desktop"), entry("bspwm", "bspwm")).unwrap();
+        fs::write(system.join("readme.txt"), "not a session").unwrap();
+
+        let sessions = scan_sessions(&[local, system, base.join("missing")]);
+        fs::remove_dir_all(&base).unwrap();
+        let ids: Vec<_> = sessions.iter().map(|s| (s.id.as_str(), s.exec.as_str())).collect();
+        assert_eq!(ids, [("bspwm", "bspwm"), ("mojave", "/usr/local/bin/mojave-session")]);
     }
 }

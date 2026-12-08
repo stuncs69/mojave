@@ -1,0 +1,8 @@
+#!/bin/sh
+mojavectl generate bspwm --write
+mojavectl generate sxhkd --write
+mojavectl generate picom --write
+if command -v dbus-launch >/dev/null 2>&1; then
+    exec dbus-launch --exit-with-session bspwm -c "$HOME/.config/mojave/bspwmrc"
+fi
+exec bspwm -c "$HOME/.config/mojave/bspwmrc"

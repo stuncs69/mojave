@@ -1,0 +1,8 @@
+vt = 9
+display = 0
+xorg = "/usr/local/bin/Xorg"
+xorg_args = ["-nolisten", "tcp"]
+greeter = ["/usr/local/bin/mojave-greet"]
+greeter_user = "_mojave"
+pam_service = "mojave"
+autologin_command = ["/usr/local/bin/mojave-session"]
