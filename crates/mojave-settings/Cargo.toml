@@ -1,0 +1,13 @@
+[package]
+name = "mojave-settings"
+description = "Mojave Adaptive: centralized graphical configuration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mojave-core.workspace = true
+mojave-theme.workspace = true
+mojave-platform.workspace = true
+mojave-ui.workspace = true
+gtk.workspace = true

@@ -1,0 +1,20 @@
+[package]
+name = "mojave-shell"
+description = "Mojave Adaptive desktop shell: statusbar, workspace indicators and the interactive desktop preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mojave-core.workspace = true
+mojave-theme.workspace = true
+mojave-platform.workspace = true
+mojave-ui.workspace = true
+mojave-launcher.workspace = true
+mojave-settings.workspace = true
+mojave-control.workspace = true
+mojave-notify.workspace = true
+mojave-files.workspace = true
+mojave-monitor.workspace = true
+gtk.workspace = true
+async-channel.workspace = true

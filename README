@@ -1,0 +1,43 @@
+Mojave Adaptive
+===============
+
+Mojave Adaptive is a lightweight desktop environment for FreeBSD, built
+around bspwm, sxhkd and picom, written in Rust and GTK4. Its appearance
+follows the time of day through four phases: dawn, daylight, dusk and night.
+
+Building
+--------
+
+Requires Rust 1.85 or newer and GTK 4.14 or newer:
+
+    cargo build --release
+
+Running
+-------
+
+The whole desktop can be previewed inside a single window, on any host
+with GTK:
+
+    cargo run -p mojave-shell -- --preview
+
+On a real session, generate the X11 configuration and start bspwm:
+
+    mojavectl generate bspwm --write
+    mojavectl generate sxhkd --write
+    mojavectl generate picom --write
+    exec bspwm -c ~/.config/mojave/bspwmrc
+
+Components
+----------
+
+    mojaved          daemon: IPC, phases, notifications, configuration
+    mojavectl        command-line interface
+    mojave-shell     statusbar and desktop preview
+    mojave-launcher  application launcher
+    mojave-settings  configuration
+    mojave-control   quick settings
+    mojave-notify    notifications
+    mojave-files     file manager
+    mojave-monitor   system monitor
+
+See 'mojave-shell --help' and 'mojavectl --help' for usage.

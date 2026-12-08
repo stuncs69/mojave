@@ -1,0 +1,39 @@
+window.mojave .mj-settings list.mj-settings-nav { background: transparent; padding: 4px 0; }
+window.mojave .mj-settings list.mj-settings-nav > row {
+  min-height: 26px;
+  margin: 1px 4px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: @mj_fg_muted;
+}
+window.mojave .mj-settings list.mj-settings-nav > row:hover { background-color: @mj_hover; color: @mj_fg; }
+window.mojave .mj-settings list.mj-settings-nav > row:selected { background-color: @mj_accent_soft; color: @mj_fg; }
+window.mojave .mj-settings list.mj-settings-nav > row:selected .mj-icon { color: @mj_accent; }
+window.mojave .mj-settings list.mj-settings-nav > row:focus-visible { outline: 1px solid @mj_accent; outline-offset: -1px; }
+
+window.mojave .mj-settings .mj-settings-page { padding: 6px 14px 16px; }
+
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild {
+  padding: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: @mj_fg;
+}
+window.mojave .mj-settings .mj-mode-card {
+  padding: 5px 5px 4px;
+  border: 1px solid @mj_border;
+  border-radius: 5px;
+  background-color: @mj_surface;
+}
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:hover .mj-mode-card { border-color: @mj_border_strong; }
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:selected .mj-mode-card {
+  border-color: @mj_accent;
+  box-shadow: inset 0 0 0 1px @mj_accent;
+}
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:selected .mj-icon { color: @mj_accent; }
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:focus-visible { outline: 1px solid @mj_accent; outline-offset: 1px; }
+
+window.mojave .mj-settings button.mj-chord { padding: 0 4px; min-height: 22px; }
+window.mojave .mj-settings entry.error { border-color: @mj_accent; }
+window.mojave .mj-settings .mj-error { color: @mj_accent; }
+window.mojave .mj-settings scale highlight { border-color: transparent; }

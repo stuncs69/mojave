@@ -1,0 +1,316 @@
+mod capture;
+mod console;
+mod wm;
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk::glib;
+use gtk::prelude::*;
+use mojave_core::config::{Action, Keybinding};
+use mojave_core::notify::{NewNotification, Urgency};
+use mojave_core::phase::AppearanceMode;
+use mojave_core::system::BatteryState;
+use mojave_platform::Platform;
+use mojave_ui::wallpaper::WallpaperView;
+use mojave_ui::widgets::vbox;
+use mojave_ui::{Ctx, Host, daemon, format, standalone};
+
+use crate::bar::Bar;
+use crate::keys;
+use wm::{AppKind, Wm};
+
+pub struct Options {
+    pub live: bool,
+    pub speed: Option<f64>,
+    pub at: Option<f64>,
+    pub screenshot: Option<String>,
+    pub delay_ms: u64,
+}
+
+pub fn run(opts: Options) -> glib::ExitCode {
+    let app = gtk::Application::builder()
+        .application_id("org.mojave.Preview")
+        .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+    let opts = Rc::new(opts);
+    app.connect_activate(move |app| build(app, &opts));
+    app.run_with_args::<&str>(&[])
+}
+
+struct PreviewHost {
+    ctx: Ctx,
+    wm: Wm,
+    bar: Rc<Bar>,
+    launcher: mojave_launcher::Launcher,
+    launcher_layer: gtk::Revealer,
+}
+
+impl PreviewHost {
+    fn set_launcher(&self, open: bool) {
+        if open == self.launcher_layer.reveals_child() {
+            return;
+        }
+        self.bar.popdown();
+        self.launcher_layer.set_can_target(open);
+        self.launcher_layer.set_reveal_child(open);
+        if open {
+            self.launcher.reset_and_focus();
+        }
+    }
+
+    fn open(&self, kind: AppKind) {
+        self.set_launcher(false);
+        open_app(&self.ctx, &self.wm, kind);
+    }
+}
+
+impl Host for PreviewHost {
+    fn perform(&self, action: &Action) {
+        match action {
+            Action::Launcher => self.set_launcher(!self.launcher_layer.reveals_child()),
+            Action::ControlCenter => {
+                self.set_launcher(false);
+                self.bar.toggle_control();
+            }
+            Action::Notifications => {
+                self.set_launcher(false);
+                self.bar.toggle_history();
+            }
+            Action::Terminal => self.open(AppKind::Console),
+            Action::Settings => self.open(AppKind::Settings),
+            Action::Files => self.open(AppKind::Files),
+            Action::Monitor => self.open(AppKind::Monitor),
+            Action::Workspace(n) => self.wm.switch(n.saturating_sub(1) as usize),
+            Action::MoveToWorkspace(n) => self.wm.move_focused(n.saturating_sub(1) as usize),
+            Action::Focus(d) => self.wm.focus_dir(*d),
+            Action::Swap(d) => self.wm.swap_dir(*d),
+            Action::Close => self.wm.close_focused(),
+            Action::ToggleMonocle => self.wm.toggle_monocle(),
+            Action::NextPhase => {
+                let next = self.ctx.theme.appearance().state.dominant().next();
+                self.ctx.config.update(|c| c.appearance.mode = AppearanceMode::Fixed(next));
+            }
+            Action::Exec(cmd) => standalone::spawn_shell(cmd),
+        }
+    }
+
+    fn dismiss_overlays(&self) {
+        self.set_launcher(false);
+        self.bar.popdown();
+    }
+}
+
+fn open_app(ctx: &Ctx, wm: &Wm, kind: AppKind) {
+    if kind.single_instance()
+        && let Some(id) = wm.find(kind)
+    {
+        wm.focus(id);
+        return;
+    }
+    let title = |s: &str| Rc::new(RefCell::new(s.to_string()));
+    let (widget, t) = match kind {
+        AppKind::Files => (mojave_files::build(ctx), title("Files")),
+        AppKind::Monitor => (mojave_monitor::build(ctx), title("Monitor")),
+        AppKind::Settings => (mojave_settings::build(ctx), title("Settings")),
+        AppKind::Console => {
+            let wm2 = wm.clone();
+            let c = console::build(move || wm2.title_changed());
+            (c.widget, c.title)
+        }
+    };
+    wm.open(kind, widget, t);
+}
+
+fn shortcuts(ctx: &Ctx, bindings: &[Keybinding]) -> gtk::ShortcutController {
+    let ctrl = gtk::ShortcutController::new();
+
+    ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
+    for kb in bindings {
+        let Some(trigger) = keys::accel_for(&kb.chord).and_then(|a| gtk::ShortcutTrigger::parse_string(&a)) else {
+            eprintln!("mojave-shell: keybinding `{}` has no preview equivalent", kb.chord);
+            continue;
+        };
+        let c = ctx.clone();
+        let action = kb.action.clone();
+        let cb = gtk::CallbackAction::new(move |_, _| {
+            c.perform(action.clone());
+            glib::Propagation::Stop
+        });
+        ctrl.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(cb)));
+    }
+    ctrl
+}
+
+fn build(app: &gtk::Application, opts: &Options) {
+    let native = Platform::native();
+
+    let platform = if opts.live { native } else { Platform { apps: native.apps.clone(), ..Platform::mock() } };
+    let ctx = standalone::context(platform, true);
+    if let Some(m) = opts.at {
+        ctx.clock.set_minute(m);
+    }
+    if let Some(s) = opts.speed {
+        ctx.clock.set_scale(s);
+    }
+
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title("Mojave Adaptive — Preview")
+        .default_width(1440)
+        .default_height(900)
+        .css_classes(["mojave"])
+        .build();
+
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&WallpaperView::new(&ctx.theme).widget));
+
+    let control = mojave_control::build(&ctx);
+    let history = mojave_notify::history(&ctx);
+    let bar = Bar::new(&ctx, &control, &history);
+    let wm = Wm::new(&ctx);
+    let column = vbox(0);
+    column.append(&bar.widget);
+    column.append(wm.widget());
+    overlay.add_overlay(&column);
+
+    let launcher = mojave_launcher::build(&ctx);
+    launcher.widget.set_halign(gtk::Align::Center);
+    launcher.widget.set_valign(gtk::Align::Start);
+    launcher.widget.set_margin_top(140);
+    launcher.widget.set_width_request(560);
+    let scrim = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    scrim.add_css_class("mj-scrim");
+    scrim.set_hexpand(true);
+    scrim.set_vexpand(true);
+    let layer = gtk::Overlay::new();
+    layer.set_child(Some(&scrim));
+    layer.add_overlay(&launcher.widget);
+    let launcher_layer = gtk::Revealer::builder()
+        .transition_type(gtk::RevealerTransitionType::Crossfade)
+        .transition_duration(120)
+        .child(&layer)
+        .can_target(false)
+        .build();
+    overlay.add_overlay(&launcher_layer);
+
+    let popups = mojave_notify::popups(&ctx);
+    popups.set_halign(gtk::Align::End);
+    popups.set_valign(gtk::Align::Start);
+    popups.set_margin_top(ctx.config.get().bar.height as i32 + 8);
+    popups.set_margin_end(8);
+    overlay.add_overlay(&popups);
+    window.set_child(Some(&overlay));
+
+    let host = Rc::new(PreviewHost {
+        ctx: ctx.clone(),
+        wm: wm.clone(),
+        bar: bar.clone(),
+        launcher,
+        launcher_layer: launcher_layer.clone(),
+    });
+    ctx.set_host(host.clone());
+
+    let h = host.clone();
+    host.launcher.connect_done(move || h.set_launcher(false));
+    let click = gtk::GestureClick::new();
+    let h = host.clone();
+    click.connect_released(move |_, _, _, _| h.set_launcher(false));
+    scrim.add_controller(click);
+
+    let b = bar.clone();
+    let w = wm.clone();
+    let sync = move || {
+        b.set_workspaces(&w.workspaces());
+        b.set_title(&w.focused_title().unwrap_or_default());
+    };
+    sync();
+    wm.connect_changed(sync);
+
+    let current = Rc::new(RefCell::new(shortcuts(&ctx, &ctx.config.get().keybindings.0)));
+    window.add_controller(current.borrow().clone());
+    let (c, win) = (ctx.clone(), window.downgrade());
+    let last = RefCell::new(ctx.config.get().keybindings.clone());
+    ctx.config.connect_changed(move |cfg| {
+        if *last.borrow() == cfg.keybindings {
+            return;
+        }
+        *last.borrow_mut() = cfg.keybindings.clone();
+        if let Some(win) = win.upgrade() {
+            win.remove_controller(&*current.borrow());
+            let next = shortcuts(&c, &cfg.keybindings.0);
+            win.add_controller(next.clone());
+            *current.borrow_mut() = next;
+        }
+    });
+
+    for kind in [AppKind::Monitor, AppKind::Files, AppKind::Console] {
+        open_app(&ctx, &wm, kind);
+    }
+    wm.switch(1);
+    open_app(&ctx, &wm, AppKind::Settings);
+    wm.switch(0);
+
+    daemon::bridge(&ctx);
+    watch_battery(&ctx);
+
+    let c = ctx.clone();
+    let live = opts.live;
+    glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+        let hw = if live { "Live data from this machine." } else { "Simulated FreeBSD hardware." };
+        c.notifier.notify(NewNotification {
+            app: "Mojave".into(),
+            summary: "Preview session".into(),
+            body: format!(
+                "{hw} Super is Ctrl here: {} launcher, {} console, {}–5 workspaces, {} next phase.",
+                keys::preview_label("super + space"),
+                keys::preview_label("super + Return"),
+                keys::preview_label("super + 1"),
+                keys::preview_label("super + p"),
+            ),
+            icon: Some("mojave".into()),
+            ..Default::default()
+        });
+    });
+
+    window.present();
+
+    if let Some(path) = opts.screenshot.clone() {
+        let (win, b, app) = (window.clone(), bar.clone(), app.clone());
+        let attempts = Cell::new(0);
+        glib::timeout_add_local_once(Duration::from_millis(opts.delay_ms), move || {
+            glib::timeout_add_local(Duration::from_millis(250), move || {
+                match capture::save_png(win.upcast_ref(), &b.popovers(), &path) {
+                    Ok(()) => println!("mojave-shell: wrote {path}"),
+                    Err(_) if attempts.replace(attempts.get() + 1) < 20 => return glib::ControlFlow::Continue,
+                    Err(e) => eprintln!("mojave-shell: screenshot failed: {e}"),
+                }
+                app.quit();
+                glib::ControlFlow::Break
+            });
+        });
+    }
+}
+
+fn watch_battery(ctx: &Ctx) {
+    let warned = Cell::new(false);
+    let c = ctx.clone();
+    ctx.feed.connect_status(move |st| {
+        let Some(b) = &st.battery else { return };
+        let low = c.config.get().power.low_battery_percent as f32;
+        if b.state != BatteryState::Discharging {
+            warned.set(false);
+        } else if b.percent <= low && !warned.replace(true) {
+            let left = b.minutes_remaining.map(|m| format!(", about {} left", format::minutes(m))).unwrap_or_default();
+            c.notifier.notify(NewNotification {
+                app: "Power".into(),
+                summary: "Battery low".into(),
+                body: format!("{:.0}% remaining{left}. Connect power.", b.percent),
+                urgency: Urgency::Critical,
+                icon: Some("battery-low".into()),
+                ..Default::default()
+            });
+        }
+    });
+}

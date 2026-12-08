@@ -1,0 +1,13 @@
+[package]
+name = "mojave-ui"
+description = "Mojave Graphite design tokens, stylesheet and shared GTK4 components"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mojave-core.workspace = true
+mojave-theme.workspace = true
+mojave-platform.workspace = true
+gtk.workspace = true
+async-channel.workspace = true

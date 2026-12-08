@@ -1,0 +1,32 @@
+window.mojave .mj-notification button.mj-notify-close {
+  min-width: 18px;
+  min-height: 18px;
+  margin: -2px -4px -2px 0;
+  color: @mj_fg_dim;
+}
+window.mojave .mj-notification button.mj-notify-close:hover { color: @mj_fg; }
+
+.mj-notification.critical .mj-notify-glyph { color: @mj_accent; }
+
+window.mojave .mj-notify-actions { margin-top: 4px; }
+window.mojave .mj-notify-actions button { min-height: 22px; }
+
+.mj-notification.compact {
+  background-color: transparent;
+  border: none;
+  border-bottom: 1px solid @mj_border;
+  border-radius: 0;
+  padding: 6px 10px;
+}
+.mj-notification.compact.unseen { box-shadow: inset 2px 0 @mj_accent; }
+
+.mj-notify-history .mj-section { margin: 8px 10px 2px 10px; }
+
+window.mojave button.mj-notify-dnd:checked .mj-icon { color: @mj_accent; }
+
+.mj-notify-banner {
+  padding: 4px 10px;
+  background-color: @mj_sunken;
+  border-bottom: 1px solid @mj_border;
+}
+.mj-notify-banner .mj-icon { color: @mj_fg_muted; }

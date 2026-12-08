@@ -1,0 +1,14 @@
+[package]
+name = "mojave-theme"
+description = "Mojave Graphite colour system, phase blending and the adaptive wallpaper renderer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = []
+png = ["dep:png"]
+
+[dependencies]
+mojave-core.workspace = true
+png = { workspace = true, optional = true }

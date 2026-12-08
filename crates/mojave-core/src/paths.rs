@@ -1,0 +1,42 @@
+use std::env;
+use std::path::PathBuf;
+
+fn home() -> PathBuf {
+    env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+fn xdg(var: &str, fallback: &str) -> PathBuf {
+    env::var_os(var)
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home().join(fallback))
+        .join("mojave")
+}
+
+pub fn config_dir() -> PathBuf {
+    xdg("XDG_CONFIG_HOME", ".config")
+}
+
+pub fn state_dir() -> PathBuf {
+    xdg("XDG_STATE_HOME", ".local/state")
+}
+
+pub fn cache_dir() -> PathBuf {
+    xdg("XDG_CACHE_HOME", ".cache")
+}
+
+pub fn config_file() -> PathBuf {
+    env::var_os("MOJAVE_CONFIG").map(PathBuf::from).unwrap_or_else(|| config_dir().join("config.toml"))
+}
+
+pub fn runtime_dir() -> PathBuf {
+    if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return dir.join("mojave");
+    }
+    let user = env::var("USER").unwrap_or_else(|_| "user".into());
+    env::temp_dir().join(format!("mojave-{user}"))
+}
+
+pub fn socket_path() -> PathBuf {
+    env::var_os("MOJAVE_SOCKET").map(PathBuf::from).unwrap_or_else(|| runtime_dir().join("mojaved.sock"))
+}

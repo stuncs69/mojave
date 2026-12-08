@@ -1,0 +1,24 @@
+.mj-files .mj-sidebar { padding: 6px 4px; }
+.mj-files .mj-sidebar .mj-section { margin-left: 6px; }
+window.mojave .mj-files button.mj-place { padding: 0 6px; min-height: 24px; }
+window.mojave .mj-files button.mj-place.mj-current { background-color: @mj_accent_soft; }
+window.mojave .mj-files button.mj-place.mj-current .mj-icon { color: @mj_accent; }
+
+window.mojave .mj-files button.mj-crumb { padding: 0 5px; min-height: 22px; }
+window.mojave .mj-files button.mj-crumb.mj-current { font-weight: 600; }
+.mj-files .mj-crumb-sep { color: @mj_fg_dim; }
+
+.mj-files .mj-path-error {
+  padding: 3px 10px;
+  background-color: @mj_sunken;
+  border-bottom: 1px solid @mj_border;
+  color: @mj_fg;
+  font-size: 0.9em;
+}
+
+window.mojave .mj-files columnview > listview > row { padding: 0; }
+window.mojave .mj-files columnview > listview > row > cell { padding: 0; }
+.mj-files .mj-cell { padding: 0 6px; }
+
+.mj-files .mj-prompt { padding: 2px; }
+.mj-files .mj-prompt-error { font-size: 0.85em; color: @mj_fg; }

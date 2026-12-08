@@ -1,0 +1,13 @@
+[package]
+name = "mojave-notify"
+description = "Mojave Adaptive: notification popups and history"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mojave-core.workspace = true
+mojave-theme.workspace = true
+mojave-platform.workspace = true
+mojave-ui.workspace = true
+gtk.workspace = true
