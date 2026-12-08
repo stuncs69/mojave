@@ -15,6 +15,21 @@ pub struct LocalTime {
 
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAY_NAMES: [&str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
 
 impl LocalTime {
     pub fn minute_of_day(&self) -> f64 {
@@ -48,6 +63,12 @@ impl LocalTime {
 
     pub fn short_date(&self) -> String {
         format!("{} {:02} {}", self.weekday_name(), self.day, self.month_name())
+    }
+
+    pub fn long_date(&self) -> String {
+        let weekday = WEEKDAY_NAMES[(self.weekday % 7) as usize];
+        let month = MONTH_NAMES[(self.month.clamp(1, 12) - 1) as usize];
+        format!("{weekday} {} {month}", self.day)
     }
 }
 

@@ -232,6 +232,7 @@ fn build(app: &gtk::Application, opts: &Options) {
             }],
             state_path: None,
             hint: Some("Preview: password is “mojave”.".into()),
+            notice: None,
         },
     );
     let greeter_layer = gtk::Revealer::builder()

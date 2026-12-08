@@ -18,6 +18,10 @@ pub struct LoginConfig {
     pub pam_service: String,
     pub autologin_user: Option<String>,
     pub autologin_command: Vec<String>,
+    pub scale: Option<u32>,
+    pub xkb_layout: Option<String>,
+    pub xkb_variant: Option<String>,
+    pub xkb_options: Option<String>,
 }
 
 impl Default for LoginConfig {
@@ -32,11 +36,19 @@ impl Default for LoginConfig {
             pam_service: "mojave".into(),
             autologin_user: None,
             autologin_command: vec!["/usr/local/bin/mojave-session".into()],
+            scale: None,
+            xkb_layout: None,
+            xkb_variant: None,
+            xkb_options: None,
         }
     }
 }
 
 impl LoginConfig {
+    pub fn scale(&self) -> Option<u32> {
+        self.scale.filter(|&s| s > 1)
+    }
+
     pub fn parse(text: &str) -> Result<LoginConfig, String> {
         toml::from_str(text).map_err(|e| e.to_string())
     }
@@ -65,6 +77,13 @@ mod tests {
         assert_eq!(cfg.autologin_user.as_deref(), Some("tim"));
         assert_eq!(cfg.vt, 7);
         assert_eq!(cfg.greeter_user, "_mojave");
+    }
+
+    #[test]
+    fn scale_one_or_zero_means_unscaled() {
+        assert_eq!(LoginConfig::parse("scale = 2").unwrap().scale(), Some(2));
+        assert_eq!(LoginConfig::parse("scale = 1").unwrap().scale(), None);
+        assert_eq!(LoginConfig::parse("scale = 0").unwrap().scale(), None);
     }
 
     #[test]

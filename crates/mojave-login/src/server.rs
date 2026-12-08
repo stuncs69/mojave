@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use mojave_core::greet::{self, ErrorType, GreetRequest, GreetResponse, PowerAction, SOCKET_ENV};
@@ -26,6 +26,9 @@ const SHORT_ROUNDS_BEFORE_BACKOFF: u32 = 3;
 const BACKOFF: Duration = Duration::from_secs(30);
 const GROUP_GRACE: Duration = Duration::from_secs(3);
 const USER_RUNTIME_ROOT: &str = "/var/run/user";
+const QUICK_SESSION: Duration = Duration::from_secs(10);
+const NOTICE_ENV: &str = "MOJAVE_GREET_NOTICE";
+const SETXKBMAP: &str = "/usr/local/bin/setxkbmap";
 
 fn log(msg: impl std::fmt::Display) {
     eprintln!("mojave-login: {msg}");
@@ -95,6 +98,7 @@ struct Daemon {
     opts: Options,
     shutdown: watch::Receiver<bool>,
     next_conn: u64,
+    notice: Option<String>,
 }
 
 async fn wait_shutdown(rx: &mut watch::Receiver<bool>) {
@@ -210,7 +214,7 @@ async fn power(action: PowerAction) -> GreetResponse {
 }
 
 pub async fn run(opts: Options, shutdown: watch::Receiver<bool>) -> io::Result<()> {
-    let mut d = Daemon { opts, shutdown, next_conn: 0 };
+    let mut d = Daemon { opts, shutdown, next_conn: 0, notice: None };
     d.prepare()?;
     if !d.opts.dev
         && let Some(user) = d.opts.config.autologin_user.clone()
@@ -285,7 +289,37 @@ impl Daemon {
         if let Some(a) = greeter {
             xauth::write_file(&self.opts.run_dir.join("greeter.xauth"), &entries, Some((a.uid, a.gid)))?;
         }
-        Ok((XServer::start(cfg, &server_auth).await?, cookie))
+        let server = XServer::start(cfg, &server_auth).await?;
+        self.apply_keyboard(&server_auth).await;
+        Ok((server, cookie))
+    }
+
+    async fn apply_keyboard(&self, auth: &Path) {
+        let cfg = &self.opts.config;
+        let Some(layout) = &cfg.xkb_layout else { return };
+        let mut cmd = Command::new(SETXKBMAP);
+        cmd.arg("-layout").arg(layout);
+        if let Some(variant) = &cfg.xkb_variant {
+            cmd.arg("-variant").arg(variant);
+        }
+        if let Some(options) = &cfg.xkb_options {
+            cmd.args(["-option", "", "-option"]).arg(options);
+        }
+        cmd.env("DISPLAY", self.display()).env("XAUTHORITY", auth).stdin(Stdio::null());
+        match cmd.output().await {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => log(format!("setxkbmap: {}", String::from_utf8_lossy(&out.stderr).trim())),
+            Err(e) => log(format!("{SETXKBMAP}: {e}")),
+        }
+    }
+
+    fn note_quick_exit(&mut self, started: Instant, status: Option<ExitStatus>) {
+        let Some(status) = status else { return };
+        if started.elapsed() >= QUICK_SESSION {
+            return;
+        }
+        let details = if self.opts.dev { "" } else { " Details are in ~/.local/state/mojave/session.log." };
+        self.notice = Some(format!("Your session ended right after it started ({status}).{details}"));
     }
 
     async fn autologin(&mut self, user: String) {
@@ -297,8 +331,16 @@ impl Daemon {
                 ev = handle.events.recv() => match ev {
                     Some(AuthEvent::Authenticated) => break,
                     Some(AuthEvent::Ask(..)) => handle.send(AuthCmd::Answer(None)),
-                    Some(AuthEvent::Failed(m)) => return log(format!("autologin for {user} failed: {m}")),
-                    _ => return log(format!("autologin for {user} failed: authentication ended unexpectedly")),
+                    Some(AuthEvent::Failed(m)) => {
+                        log(format!("autologin for {user} failed: {m}"));
+                        self.notice = Some(format!("Automatic login for {user} failed: {m}"));
+                        return;
+                    }
+                    _ => {
+                        log(format!("autologin for {user} failed: authentication ended unexpectedly"));
+                        self.notice = Some(format!("Automatic login for {user} failed."));
+                        return;
+                    }
                 },
                 _ = wait_shutdown(&mut self.shutdown) => return,
             }
@@ -330,7 +372,8 @@ impl Daemon {
         }
 
         let sock = self.socket_path();
-        let setup = self.spawn_greeter(&sock, account.as_ref()).await;
+        let notice = self.notice.take();
+        let setup = self.spawn_greeter(&sock, account.as_ref(), notice).await;
         let round = match setup {
             Ok((listener, mut child)) => {
                 let round = self.serve(&listener, &mut child).await;
@@ -349,37 +392,52 @@ impl Daemon {
         Ok(round)
     }
 
-    async fn spawn_greeter(&self, sock: &Path, account: Option<&Account>) -> io::Result<(UnixListener, Child)> {
+    async fn spawn_greeter(
+        &self,
+        sock: &Path,
+        account: Option<&Account>,
+        notice: Option<String>,
+    ) -> io::Result<(UnixListener, Child)> {
         let run_dir = &self.opts.run_dir;
         let _ = fs::remove_file(sock);
         let listener = UnixListener::bind(sock)?;
         fs::set_permissions(sock, fs::Permissions::from_mode(0o600))?;
         let cmd = &self.opts.greeter_cmd;
         let child = match account {
-            None => Command::new(&cmd[0])
-                .args(&cmd[1..])
-                .env(SOCKET_ENV, sock)
-                .env("MOJAVE_SESSION_DIRS", run_dir.join("xsessions"))
-                .env("MOJAVE_GREET_STATE", run_dir.join("greeter.toml"))
-                .stdin(Stdio::null())
-                .process_group(0)
-                .kill_on_drop(true)
-                .spawn()?,
+            None => {
+                let mut c = Command::new(&cmd[0]);
+                c.args(&cmd[1..])
+                    .env(SOCKET_ENV, sock)
+                    .env("MOJAVE_SESSION_DIRS", run_dir.join("xsessions"))
+                    .env("MOJAVE_GREET_STATE", run_dir.join("greeter.toml"))
+                    .env_remove(NOTICE_ENV);
+                if let Some(n) = &notice {
+                    c.env(NOTICE_ENV, n);
+                }
+                c.stdin(Stdio::null()).process_group(0).kill_on_drop(true).spawn()?
+            }
             Some(a) => {
                 std::os::unix::fs::chown(sock, Some(a.uid), Some(a.gid))?;
                 let runtime = run_dir.join("greeter");
                 ensure_private_dir(&runtime, a.uid, a.gid)?;
                 let path = |p: &Path| p.display().to_string();
+                let mut env = vec![
+                    ("DISPLAY".into(), self.display()),
+                    ("XAUTHORITY".into(), path(&run_dir.join("greeter.xauth"))),
+                    (SOCKET_ENV.into(), path(sock)),
+                    ("XDG_RUNTIME_DIR".into(), path(&runtime)),
+                    ("HOME".into(), path(&a.home)),
+                ];
+                if let Some(scale) = self.opts.config.scale() {
+                    env.push(("GDK_SCALE".into(), scale.to_string()));
+                }
+                if let Some(n) = notice {
+                    env.push((NOTICE_ENV.into(), n));
+                }
                 let spec = WorkerSpec {
                     user: a.name.clone(),
                     cmd: cmd.clone(),
-                    env: vec![
-                        ("DISPLAY".into(), self.display()),
-                        ("XAUTHORITY".into(), path(&run_dir.join("greeter.xauth"))),
-                        (SOCKET_ENV.into(), path(sock)),
-                        ("XDG_RUNTIME_DIR".into(), path(&runtime)),
-                        ("HOME".into(), path(&a.home)),
-                    ],
+                    env,
                     xauth_cookie: None,
                     display: self.opts.config.display,
                     source_profile: false,
@@ -556,10 +614,12 @@ impl Daemon {
                     Some(AuthEvent::Ask(..)) => ready.handle.send(AuthCmd::Answer(None)),
                     Some(AuthEvent::OpenFailed(m)) => {
                         log(format!("opening session for {} failed: {m}", ready.user));
+                        self.notice = Some(format!("Couldn't open your session: {m}"));
                         return None;
                     }
                     _ => {
                         log(format!("opening session for {} failed: authentication ended unexpectedly", ready.user));
+                        self.notice = Some("Couldn't open your session.".into());
                         return None;
                     }
                 },
@@ -577,19 +637,21 @@ impl Daemon {
         };
         if let Err(e) = result {
             log(format!("session for {}: {e}", ready.user));
+            self.notice = Some(format!("Couldn't start your session: {e}"));
         }
         ready.handle.send(AuthCmd::Close);
     }
 
-    async fn supervise(&mut self, mut child: Child) {
+    async fn supervise(&mut self, mut child: Child) -> Option<ExitStatus> {
         let pid = child.id();
-        tokio::select! {
-            _ = child.wait() => {}
-            _ = wait_shutdown(&mut self.shutdown) => {}
-        }
+        let status = tokio::select! {
+            s = child.wait() => s.ok(),
+            _ = wait_shutdown(&mut self.shutdown) => None,
+        };
         if let Some(pid) = pid {
             terminate_group(pid, &mut child).await;
         }
+        status
     }
 
     async fn dev_session(&mut self, ready: &Ready, pam_env: &[String]) -> io::Result<()> {
@@ -600,7 +662,9 @@ impl Daemon {
             .stdin(Stdio::null())
             .process_group(0)
             .spawn()?;
-        self.supervise(child).await;
+        let started = Instant::now();
+        let status = self.supervise(child).await;
+        self.note_quick_exit(started, status);
         Ok(())
     }
 
@@ -628,7 +692,7 @@ impl Daemon {
         }
         ensure_private_dir(runtime, account.uid, account.gid)?;
         let display = self.display();
-        let base = vec![
+        let mut base = vec![
             ("HOME".to_owned(), account.home.display().to_string()),
             ("USER".to_owned(), account.name.clone()),
             ("LOGNAME".to_owned(), account.name.clone()),
@@ -638,6 +702,9 @@ impl Daemon {
             ("XDG_SESSION_TYPE".to_owned(), "x11".to_owned()),
             ("XDG_SESSION_CLASS".to_owned(), "user".to_owned()),
         ];
+        if let Some(scale) = self.opts.config.scale() {
+            base.push(("GDK_SCALE".to_owned(), scale.to_string()));
+        }
         let spec = WorkerSpec {
             user: account.name.clone(),
             cmd: ready.cmd.clone(),
@@ -650,7 +717,9 @@ impl Daemon {
         let child = spawn_worker(&spec, false).await?;
         let pid = child.id().map_or(0, |p| p as i32);
         utmp::login(&account.name, &display, pid);
-        self.supervise(child).await;
+        let started = Instant::now();
+        let status = self.supervise(child).await;
+        self.note_quick_exit(started, status);
         utmp::logout(&display, pid);
         Ok(())
     }

@@ -8,6 +8,7 @@ pub enum Effect {
     ShowPrompt { secret: bool, text: String },
     Message { text: String, error: bool },
     ClearInput,
+    Rejected,
     Busy(bool),
     Done,
 }
@@ -78,11 +79,7 @@ impl Flow {
         self.cmd = cmd;
         self.env = env;
         self.state = State::Authenticating;
-        vec![
-            Effect::Busy(true),
-            Effect::Message { text: "Checking…".into(), error: false },
-            Effect::Send(GreetRequest::CreateSession { username: user.into() }),
-        ]
+        vec![Effect::Busy(true), Effect::Send(GreetRequest::CreateSession { username: user.into() })]
     }
 
     pub fn answer(&mut self, text: String) -> Vec<Effect> {
@@ -147,6 +144,7 @@ impl Flow {
                 vec![
                     Effect::Busy(false),
                     Effect::ClearInput,
+                    Effect::Rejected,
                     Effect::Message { text: WRONG_PASSWORD.into(), error: true },
                 ]
             }
@@ -192,7 +190,7 @@ mod tests {
     fn success_path_starts_the_session() {
         let mut flow = Flow::new();
         let fx = start(&mut flow);
-        assert_eq!(fx[2], Effect::Send(GreetRequest::CreateSession { username: "tim".into() }));
+        assert_eq!(fx[1], Effect::Send(GreetRequest::CreateSession { username: "tim".into() }));
         assert_eq!(
             flow.on_response(secret("Password:")),
             [Effect::Send(GreetRequest::PostAuthMessageResponse { response: Some("pw".into()) })]
@@ -219,7 +217,12 @@ mod tests {
         }));
         assert_eq!(
             fx,
-            [Effect::Busy(false), Effect::ClearInput, Effect::Message { text: WRONG_PASSWORD.into(), error: true }]
+            [
+                Effect::Busy(false),
+                Effect::ClearInput,
+                Effect::Rejected,
+                Effect::Message { text: WRONG_PASSWORD.into(), error: true }
+            ]
         );
         assert!(flow.is_idle());
     }

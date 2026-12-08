@@ -52,13 +52,16 @@ fn dev_login_runs_a_session_and_returns_to_the_greeter() {
     let run_dir: PathBuf = std::env::temp_dir().join(format!("mojave-login-test-{}", std::process::id()));
     let sock = run_dir.join("greeter.sock");
     let out = run_dir.join("out");
+    let notices = run_dir.join("notices");
+    let greeter =
+        format!("printf '%s\\n' \"${{MOJAVE_GREET_NOTICE:-none}}\" >> '{}'; exec sleep 600", notices.display());
     let opts = Options {
         dev: true,
         config: LoginConfig::default(),
         run_dir: run_dir.clone(),
         auth_failure_delay: Duration::ZERO,
         greeter_exit_timeout: Duration::from_millis(100),
-        greeter_cmd: vec!["/bin/sh".into(), "-c".into(), "sleep 600".into()],
+        greeter_cmd: vec!["/bin/sh".into(), "-c".into(), greeter],
     };
 
     let (stop, shutdown) = watch::channel(false);
@@ -115,6 +118,11 @@ fn dev_login_runs_a_session_and_returns_to_the_greeter() {
         thread::sleep(Duration::from_millis(50));
     };
     assert_eq!(call(&mut next, GreetRequest::CancelSession), GreetResponse::Success);
+    let seen = fs::read_to_string(&notices).unwrap();
+    let rounds: Vec<&str> = seen.lines().collect();
+    assert_eq!(rounds.len(), 2, "{seen}");
+    assert_eq!(rounds[0], "none");
+    assert!(rounds[1].starts_with("Your session ended right after it started"), "{seen}");
 
     stop.send(true).unwrap();
     let result = done_rx.recv_timeout(WAIT).expect("run returns after shutdown");

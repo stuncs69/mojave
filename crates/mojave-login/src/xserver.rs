@@ -26,12 +26,16 @@ impl XServer {
     pub async fn start(cfg: &LoginConfig, auth_file: &Path) -> io::Result<XServer> {
         let n = cfg.display;
         clear_stale_lock(n);
-        let mut child = Command::new(&cfg.xorg)
-            .arg(format!(":{n}"))
-            .arg(format!("vt{}", cfg.vt))
-            .arg("-auth")
-            .arg(auth_file)
-            .arg("-noreset")
+        let mut cmd = Command::new(&cfg.xorg);
+        cmd.arg(format!(":{n}")).arg(format!("vt{}", cfg.vt)).arg("-auth").arg(auth_file).args([
+            "-noreset",
+            "-background",
+            "none",
+        ]);
+        if let Some(scale) = cfg.scale() {
+            cmd.arg("-dpi").arg((96 * scale).to_string());
+        }
+        let mut child = cmd
             .args(&cfg.xorg_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
