@@ -61,15 +61,21 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
         text.append(&wrapped(&n.body, "mj-dim", if compact { 2 } else { 4 }));
     }
 
+    if n.actions.iter().any(|(key, _)| key == "default") {
+        root.set_cursor_from_name(Some("pointer"));
+        let click = gtk::GestureClick::new();
+        let c = ctx.clone();
+        click.connect_released(move |_, _, _, _| c.notifier.invoke(id, "default"));
+        root.add_controller(click);
+    }
     let actions: Vec<_> = n.actions.iter().filter(|(key, _)| key != "default").collect();
     if !compact && !actions.is_empty() {
         let row = hbox(4);
         row.add_css_class("mj-notify-actions");
-        for (_, name) in actions {
+        for (key, name) in actions {
             let b = gtk::Button::with_label(name);
-            b.set_tooltip_text(Some("Closes the notification; actions can't be delivered to apps yet"));
-            let c = ctx.clone();
-            b.connect_clicked(move |_| c.notifier.dismiss(id));
+            let (c, key) = (ctx.clone(), key.clone());
+            b.connect_clicked(move |_| c.notifier.invoke(id, &key));
             row.append(&b);
         }
         text.append(&row);

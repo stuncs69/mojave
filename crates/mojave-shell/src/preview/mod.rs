@@ -9,6 +9,7 @@ use std::time::Duration;
 use gtk::glib;
 use gtk::prelude::*;
 use mojave_core::config::{Action, Keybinding};
+use mojave_core::ipc::{Osd, OsdKind};
 use mojave_core::notify::{NewNotification, Urgency};
 use mojave_core::phase::AppearanceMode;
 use mojave_core::system::BatteryState;
@@ -52,6 +53,7 @@ struct PreviewHost {
     launcher_layer: gtk::Revealer,
     greeter: mojave_greet::Greeter,
     greeter_layer: gtk::Revealer,
+    osd: Rc<mojave_notify::Indicator>,
 }
 
 impl PreviewHost {
@@ -109,12 +111,61 @@ impl Host for PreviewHost {
             }
             Action::Logout => self.show_greeter(),
             Action::Exec(cmd) => standalone::spawn_shell(cmd),
+            Action::VolumeUp
+            | Action::VolumeDown
+            | Action::ToggleMute
+            | Action::BrightnessUp
+            | Action::BrightnessDown => {
+                let (platform, action) = (self.ctx.platform.clone(), action.clone());
+                let (ctx, osd) = (self.ctx.clone(), self.osd.clone());
+                glib::spawn_future_local(async move {
+                    let shown = gtk::gio::spawn_blocking(move || adjust(&platform, &action)).await.ok().flatten();
+                    ctx.feed.refresh_status();
+                    if let Some(shown) = shown {
+                        osd.show(&shown);
+                    }
+                });
+            }
+            Action::Lock
+            | Action::MediaPlayPause
+            | Action::MediaNext
+            | Action::MediaPrevious
+            | Action::Screenshot(_) => {
+                self.ctx.notify("Preview", &action.label(), "Only available in a real session", None);
+            }
         }
     }
 
     fn dismiss_overlays(&self) {
         self.set_launcher(false);
         self.bar.popdown();
+    }
+}
+
+fn adjust(platform: &Platform, action: &Action) -> Option<Osd> {
+    const STEP: f32 = 0.05;
+    match action {
+        Action::VolumeUp | Action::VolumeDown | Action::ToggleMute => {
+            let state = platform.audio.state();
+            let (volume, muted) = match action {
+                Action::VolumeUp => ((state.volume + STEP).clamp(0.0, 1.0), false),
+                Action::VolumeDown => ((state.volume - STEP).clamp(0.0, 1.0), state.muted),
+                _ => (state.volume, !state.muted),
+            };
+            platform.audio.set_volume(volume).ok()?;
+            platform.audio.set_muted(muted).ok()?;
+            Some(Osd { kind: OsdKind::Volume, level: volume, muted })
+        }
+        _ => {
+            let current = platform.display.brightness()?;
+            let level = match action {
+                Action::BrightnessUp => current + STEP,
+                _ => current - STEP,
+            }
+            .clamp(0.0, 1.0);
+            platform.display.set_brightness(level).ok()?;
+            Some(Osd { kind: OsdKind::Brightness, level, muted: false })
+        }
     }
 }
 
@@ -253,6 +304,7 @@ fn build(app: &gtk::Application, opts: &Options) {
         launcher_layer: launcher_layer.clone(),
         greeter,
         greeter_layer: greeter_layer.clone(),
+        osd: mojave_notify::indicator(&bar.widget),
     });
     ctx.set_host(host.clone());
     let layer = greeter_layer.clone();

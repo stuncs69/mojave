@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use mojave_core::Config;
@@ -12,12 +13,15 @@ use crate::appearance;
 use crate::clock::Clock;
 use crate::hub::{Hub, Queue};
 
+pub type Handler = Arc<dyn Fn(&Daemon, &str) + Send + Sync>;
+
 pub struct State {
     pub config: Config,
     config_mtime: Option<SystemTime>,
     config_writable: bool,
     pub store: NotificationStore,
     pub clock: Clock,
+    handlers: HashMap<u32, Handler>,
 }
 
 pub struct Daemon {
@@ -27,6 +31,8 @@ pub struct Daemon {
     pub appearance_wake: Notify,
     started: Instant,
     state: Mutex<State>,
+    pub inhibitors: Mutex<HashMap<u32, String>>,
+    pub tray: crate::tray::TrayState,
 }
 
 pub struct Caller {
@@ -38,7 +44,7 @@ fn mtime(path: &std::path::Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|m| m.modified()).ok()
 }
 
-fn err(message: impl ToString) -> Response {
+pub fn err(message: impl ToString) -> Response {
     Response::Error { message: message.to_string() }
 }
 
@@ -59,6 +65,7 @@ impl Daemon {
             config,
             store,
             clock: Clock::default(),
+            handlers: HashMap::new(),
         };
         Self {
             platform,
@@ -67,6 +74,8 @@ impl Daemon {
             appearance_wake: Notify::new(),
             started: Instant::now(),
             state: Mutex::new(state),
+            inhibitors: Mutex::default(),
+            tray: crate::tray::TrayState::default(),
         }
     }
 
@@ -103,6 +112,7 @@ impl Daemon {
             Request::ClearNotifications => {
                 let mut st = self.lock();
                 st.store.clear();
+                st.handlers.clear();
                 self.hub.broadcast(Event::NotificationsCleared);
                 Response::Ok
             }
@@ -133,10 +143,18 @@ impl Daemon {
                 let p = self.platform.clone();
                 blocking(move || p.wm.focus_workspace(index).map(|()| Response::Ok)).await
             }
+            Request::Action(action) if action.runs_in_daemon() => self.system_action(action).await,
             Request::Action(action) => {
                 self.hub.broadcast(Event::Action(action));
                 Response::Ok
             }
+            Request::InvokeAction { id, action } => self.invoke_action(id, action),
+            request @ (Request::Tray
+            | Request::TrayActivate { .. }
+            | Request::TraySecondaryActivate { .. }
+            | Request::TrayScroll { .. }
+            | Request::TrayMenu { .. }
+            | Request::TrayMenuClick { .. }) => crate::tray::handle(self, request).await,
             Request::Subscribe { topics } => {
                 self.hub.subscribe(caller.id, &topics, &mut caller.queue);
                 Response::Ok
@@ -164,19 +182,57 @@ impl Daemon {
     }
 
     pub fn notify(&self, n: NewNotification) -> Notification {
+        self.post(n, None)
+    }
+
+    pub fn notify_with(
+        &self,
+        n: NewNotification,
+        handler: impl Fn(&Daemon, &str) + Send + Sync + 'static,
+    ) -> Notification {
+        self.post(n, Some(Arc::new(handler)))
+    }
+
+    fn post(&self, n: NewNotification, handler: Option<Handler>) -> Notification {
         let mut st = self.lock();
         let added = st.store.add(n, unix_now());
+        let id = added.notification.id;
+        st.handlers.remove(&id);
+        if let Some(handler) = handler {
+            st.handlers.insert(id, handler);
+        }
+        prune(&mut st);
         self.hub.broadcast(Event::Notification { notification: added.notification.clone(), popup: added.popup });
         added.notification
     }
 
     pub fn dismiss(&self, id: u32) -> bool {
         let mut st = self.lock();
+        st.handlers.remove(&id);
         let found = st.store.dismiss(id);
         if found {
             self.hub.broadcast(Event::NotificationClosed { id });
         }
         found
+    }
+
+    fn invoke_action(&self, id: u32, action: String) -> Response {
+        let handler = {
+            let st = self.lock();
+            let Some(n) = st.store.get(id) else {
+                return err(format!("no notification {id}"));
+            };
+            if action != "default" && !n.actions.iter().any(|(key, _)| *key == action) {
+                return err(format!("notification {id} has no action {action:?}"));
+            }
+            self.hub.broadcast(Event::ActionInvoked { id, action: action.clone() });
+            st.handlers.get(&id).cloned()
+        };
+        if let Some(handler) = handler {
+            handler(self, &action);
+        }
+        self.dismiss(id);
+        Response::Ok
     }
 
     fn update_config(&self, edit: impl FnOnce(&mut Config) -> Result<(), String>) -> Response {
@@ -229,6 +285,7 @@ impl Daemon {
     fn install(&self, st: &mut State, config: Config) {
         let n = &config.notifications;
         st.store.set_limit(n.history_limit as usize);
+        prune(st);
         let dnd_changed = st.store.do_not_disturb != n.do_not_disturb;
         st.store.do_not_disturb = n.do_not_disturb;
         let appearance_changed = st.config.appearance != config.appearance;
@@ -243,13 +300,25 @@ impl Daemon {
     }
 }
 
+fn prune(st: &mut State) {
+    let State { store, handlers, .. } = st;
+    handlers.retain(|id, _| store.get(*id).is_some());
+}
+
+pub async fn offload<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> mojave_platform::Result<T> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(r) => r.map_err(|e| e.to_string()),
+        Err(e) => Err(format!("internal error: {e}")),
+    }
+}
+
 async fn blocking<F>(f: F) -> Response
 where
     F: FnOnce() -> mojave_platform::Result<Response> + Send + 'static,
 {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(Ok(r)) => r,
-        Ok(Err(e)) => err(e),
-        Err(e) => err(format!("internal error: {e}")),
-    }
+    offload(f).await.unwrap_or_else(err)
 }

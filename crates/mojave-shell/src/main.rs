@@ -3,6 +3,7 @@ mod keys;
 mod preview;
 mod session;
 mod tile_layout;
+mod tray;
 
 use std::process::ExitCode;
 

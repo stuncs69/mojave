@@ -5,7 +5,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use mojave_core::config::Action;
-use mojave_core::ipc::{Client, Event, Request, Response, ServerMessage, Topic};
+use mojave_core::ipc::{Client, Event, OsdKind, Request, Response, ServerMessage, Topic};
 use mojave_core::notify::NewNotification;
 use mojave_core::phase::{AppearanceMode, Phase, PhaseState};
 use mojave_platform::Platform;
@@ -174,6 +174,48 @@ fn subscribers_receive_their_topics() {
     }
     assert_eq!(listener.next_event().unwrap(), Event::Action(Action::Launcher));
     assert_eq!(listener.next_event().unwrap(), Event::NotificationsCleared);
+}
+
+#[test]
+fn invoked_action_is_announced_before_the_notification_closes() {
+    let d = Daemon::start("invoke");
+    let mut listener = d.client();
+    listener.call(Request::Subscribe { topics: vec![Topic::Notifications] }).unwrap();
+
+    let mut c = d.client();
+    let n = NewNotification { actions: vec![("open".into(), "Open".into())], ..note("act") };
+    let Response::Notified { id } = c.call(Request::Notify(n)).unwrap() else { panic!("not notified") };
+    assert!(matches!(listener.next_event().unwrap(), Event::Notification { .. }));
+
+    let bad = c.call(Request::InvokeAction { id, action: "nope".into() }).unwrap();
+    assert!(matches!(bad, Response::Error { .. }), "{bad:?}");
+    let missing = c.call(Request::InvokeAction { id: id + 100, action: "open".into() }).unwrap();
+    assert!(matches!(missing, Response::Error { .. }), "{missing:?}");
+
+    assert_eq!(c.call(Request::InvokeAction { id, action: "open".into() }).unwrap(), Response::Ok);
+    assert_eq!(listener.next_event().unwrap(), Event::ActionInvoked { id, action: "open".into() });
+    assert_eq!(listener.next_event().unwrap(), Event::NotificationClosed { id });
+    let again = c.call(Request::InvokeAction { id, action: "open".into() }).unwrap();
+    assert!(matches!(again, Response::Error { .. }), "{again:?}");
+}
+
+#[test]
+fn volume_action_broadcasts_an_osd() {
+    let d = Daemon::start("osd");
+    let mut listener = d.client();
+    listener.call(Request::Subscribe { topics: vec![Topic::Osd] }).unwrap();
+
+    let mut c = d.client();
+    let before = Platform::mock().audio.state().volume;
+    assert_eq!(c.call(Request::Action(Action::VolumeUp)).unwrap(), Response::Ok);
+    match listener.next_event().unwrap() {
+        Event::Osd(osd) => {
+            assert_eq!(osd.kind, OsdKind::Volume);
+            assert!((osd.level - (before + 0.05)).abs() < 1e-4, "{osd:?}");
+            assert!(!osd.muted);
+        }
+        e => panic!("unexpected {e:?}"),
+    }
 }
 
 #[test]

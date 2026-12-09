@@ -150,13 +150,19 @@ impl PowerProfile {
 #[serde(default)]
 pub struct Power {
     pub profile: PowerProfile,
+    pub idle_lock_minutes: u32,
     pub idle_suspend_minutes: u32,
     pub low_battery_percent: u32,
 }
 
 impl Default for Power {
     fn default() -> Self {
-        Self { profile: PowerProfile::Balanced, idle_suspend_minutes: 15, low_battery_percent: 15 }
+        Self {
+            profile: PowerProfile::Balanced,
+            idle_lock_minutes: 10,
+            idle_suspend_minutes: 15,
+            low_battery_percent: 15,
+        }
     }
 }
 
@@ -184,7 +190,35 @@ pub enum Action {
     ToggleMonocle,
     NextPhase,
     Logout,
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    ToggleMute,
+    BrightnessUp,
+    BrightnessDown,
+    MediaPlayPause,
+    MediaNext,
+    MediaPrevious,
+    Screenshot(ScreenshotMode),
     Exec(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ScreenshotMode {
+    Screen,
+    Window,
+    Area,
+}
+
+impl ScreenshotMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            ScreenshotMode::Screen => "screen",
+            ScreenshotMode::Window => "window",
+            ScreenshotMode::Area => "area",
+        }
+    }
 }
 
 impl Action {
@@ -205,8 +239,34 @@ impl Action {
             Action::ToggleMonocle => "Toggle monocle".into(),
             Action::NextPhase => "Next appearance phase".into(),
             Action::Logout => "Log out".into(),
+            Action::Lock => "Lock screen".into(),
+            Action::VolumeUp => "Raise volume".into(),
+            Action::VolumeDown => "Lower volume".into(),
+            Action::ToggleMute => "Mute or unmute".into(),
+            Action::BrightnessUp => "Raise brightness".into(),
+            Action::BrightnessDown => "Lower brightness".into(),
+            Action::MediaPlayPause => "Play or pause media".into(),
+            Action::MediaNext => "Next track".into(),
+            Action::MediaPrevious => "Previous track".into(),
+            Action::Screenshot(mode) => format!("Screenshot of the {}", mode.label()),
             Action::Exec(cmd) => format!("Run `{cmd}`"),
         }
+    }
+
+    pub fn runs_in_daemon(&self) -> bool {
+        matches!(
+            self,
+            Action::Lock
+                | Action::VolumeUp
+                | Action::VolumeDown
+                | Action::ToggleMute
+                | Action::BrightnessUp
+                | Action::BrightnessDown
+                | Action::MediaPlayPause
+                | Action::MediaNext
+                | Action::MediaPrevious
+                | Action::Screenshot(_)
+        )
     }
 }
 
@@ -268,6 +328,21 @@ impl Default for Keybindings {
             v.push(kb(&format!("super + {n}"), Workspace(n)));
             v.push(kb(&format!("super + shift + {n}"), MoveToWorkspace(n)));
         }
+        v.extend([
+            kb("super + Escape", Lock),
+            kb("XF86AudioRaiseVolume", VolumeUp),
+            kb("XF86AudioLowerVolume", VolumeDown),
+            kb("XF86AudioMute", ToggleMute),
+            kb("XF86MonBrightnessUp", BrightnessUp),
+            kb("XF86MonBrightnessDown", BrightnessDown),
+            kb("XF86AudioPlay", MediaPlayPause),
+            kb("XF86AudioNext", MediaNext),
+            kb("XF86AudioPrev", MediaPrevious),
+            kb("Print", Screenshot(ScreenshotMode::Screen)),
+            kb("alt + Print", Screenshot(ScreenshotMode::Window)),
+            kb("shift + Print", Screenshot(ScreenshotMode::Area)),
+            kb("super + shift + s", Screenshot(ScreenshotMode::Area)),
+        ]);
         Keybindings(v)
     }
 }

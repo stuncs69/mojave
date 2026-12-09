@@ -1,5 +1,6 @@
 mod card;
 mod history;
+mod osd;
 mod popups;
 
 use std::cell::{Cell, RefCell};
@@ -13,7 +14,33 @@ use mojave_ui::standalone::AppSpec;
 
 pub use card::card;
 pub use history::history;
+pub use osd::{Indicator, indicator};
 pub use popups::popups;
+
+pub fn popup_host(ctx: &mojave_ui::Ctx, parent: &impl IsA<gtk::Widget>) {
+    install_css();
+    let popover = gtk::Popover::builder()
+        .autohide(false)
+        .has_arrow(false)
+        .can_focus(false)
+        .halign(gtk::Align::End)
+        .position(gtk::PositionType::Bottom)
+        .css_classes(["mj-notify-host"])
+        .build();
+    popover.set_parent(parent);
+    let anchor: gtk::Widget = parent.as_ref().clone();
+    let host = popover.downgrade();
+    let content = popups::observed(ctx, move |count| {
+        let Some(host) = host.upgrade() else { return };
+        if count == 0 {
+            host.popdown();
+        } else {
+            host.set_pointing_to(Some(&gtk::gdk::Rectangle::new(anchor.width() - 8, anchor.height(), 1, 1)));
+            host.popup();
+        }
+    });
+    popover.set_child(Some(&content));
+}
 
 pub const APP: AppSpec = AppSpec { id: "org.mojave.Notify", title: "Notifications", width: 400, height: 600 };
 

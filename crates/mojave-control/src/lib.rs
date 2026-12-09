@@ -567,6 +567,7 @@ struct NetworksInner {
     list: gtk::ListBox,
     note: gtk::Label,
     found: RefCell<Vec<WifiNetwork>>,
+    prompt: RefCell<Option<Prompt>>,
     scanning: Cell<bool>,
 }
 
@@ -610,6 +611,7 @@ impl Networks {
             list,
             note,
             found: RefCell::default(),
+            prompt: RefCell::default(),
             scanning: Cell::new(false),
         });
         let this = Self { widget, inner };
@@ -629,8 +631,10 @@ impl Networks {
         let t = this.clone();
         this.inner.list.connect_row_activated(move |_, row| {
             let net = t.inner.found.borrow().get(row.index() as usize).cloned();
-            if let Some(n) = net.filter(|n| !n.connected) {
-                t.join(n.ssid);
+            match net.filter(|n| !n.connected) {
+                Some(n) if needs_password(&n) => t.open_prompt(&n.ssid, row),
+                Some(n) => t.join(n.ssid),
+                None => {}
             }
         });
         this
@@ -658,21 +662,33 @@ impl Networks {
         let s = &self.inner;
         s.scanning.set(false);
         found.sort_by(|a, b| b.connected.cmp(&a.connected).then(b.signal.cmp(&a.signal)));
+        let keep = s.prompt.borrow().clone();
+        if let Some(p) = &keep {
+            p.detach();
+            if !found.iter().any(|n| n.ssid == p.ssid && needs_password(n)) {
+                s.prompt.take();
+            }
+        }
         s.list.remove_all();
         for n in &found {
-            let row = hbox(8);
-            row.append(&IconView::new(Icon::wifi(Some(n.signal)), 14).widget);
+            let line = hbox(8);
+            line.append(&IconView::new(Icon::wifi(Some(n.signal)), 14).widget);
             let name = label(&n.ssid, &[]);
             name.set_hexpand(true);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            row.append(&name);
+            line.append(&name);
             if n.secured {
-                row.append(&label("Secured", &["mj-caption"]));
+                line.append(&label("Secured", &["mj-caption"]));
             }
             if n.connected {
                 let check = IconView::new(Icon::Check, 12);
                 check.widget.add_css_class("mj-check");
-                row.append(&check.widget);
+                line.append(&check.widget);
+            }
+            let row = vbox(0);
+            row.append(&line);
+            if let Some(p) = s.prompt.borrow().as_ref().filter(|p| p.ssid == n.ssid) {
+                row.append(&p.form);
             }
             let r = gtk::ListBoxRow::builder().child(&row).activatable(!n.connected).build();
             r.update_property(&[gtk::accessible::Property::Label(&format!(
@@ -702,7 +718,7 @@ impl Networks {
         let net = s.ctx.platform.network.clone();
         let this = self.clone();
         spawn(
-            move || net.connect(&ssid),
+            move || net.connect(&ssid, None),
             move |res| {
                 let s = &this.inner;
                 s.note.set_visible(false);
@@ -716,6 +732,135 @@ impl Networks {
                 }
             },
         );
+    }
+
+    fn close_prompt(&self) {
+        if let Some(p) = self.inner.prompt.take() {
+            p.entry.set_text("");
+            p.detach();
+        }
+    }
+
+    fn open_prompt(&self, ssid: &str, row: &gtk::ListBoxRow) {
+        let current = self.inner.prompt.borrow().clone();
+        if let Some(p) = current {
+            if !p.entry.is_sensitive() {
+                return;
+            }
+            if p.ssid == ssid {
+                p.entry.grab_focus();
+                return;
+            }
+            self.close_prompt();
+        }
+        let Some(holder) = row.child().and_downcast::<gtk::Box>() else { return };
+        let p = Prompt::new(ssid);
+        let t = self.clone();
+        p.entry.connect_activate(move |_| t.submit());
+        let t = self.clone();
+        p.connect.connect_clicked(move |_| t.submit());
+        let t = self.clone();
+        p.cancel.connect_clicked(move |_| t.close_prompt());
+        holder.append(&p.form);
+        p.entry.grab_focus();
+        *self.inner.prompt.borrow_mut() = Some(p);
+    }
+
+    fn submit(&self) {
+        let Some(p) = self.inner.prompt.borrow().clone() else { return };
+        let pw = p.entry.text().to_string();
+        if pw.is_empty() || !p.entry.is_sensitive() {
+            return;
+        }
+        p.set_busy(true);
+        let net = self.inner.ctx.platform.network.clone();
+        let ssid = p.ssid.clone();
+        let this = self.clone();
+        spawn(
+            move || net.connect(&ssid, Some(&pw)),
+            move |res| {
+                let s = &this.inner;
+                p.set_busy(false);
+                match res {
+                    Ok(()) => {
+                        s.err.clear("Join network");
+                        let current = s.prompt.borrow().as_ref().is_some_and(|c| c.form == p.form);
+                        if current {
+                            this.close_prompt();
+                        } else {
+                            p.entry.set_text("");
+                        }
+                        s.ctx.feed.refresh_status();
+                        this.scan();
+                    }
+                    Err(e) => {
+                        p.error.set_text(&e.to_string());
+                        p.error.set_visible(true);
+                        p.entry.grab_focus();
+                    }
+                }
+            },
+        );
+    }
+}
+
+fn needs_password(n: &WifiNetwork) -> bool {
+    n.secured && !n.saved && !n.connected
+}
+
+#[derive(Clone)]
+struct Prompt {
+    ssid: String,
+    form: gtk::Box,
+    entry: gtk::PasswordEntry,
+    spinner: gtk::Spinner,
+    connect: gtk::Button,
+    cancel: gtk::Button,
+    error: gtk::Label,
+}
+
+impl Prompt {
+    fn new(ssid: &str) -> Self {
+        let form = vbox(6);
+        form.set_margin_top(6);
+        let entry =
+            gtk::PasswordEntry::builder().show_peek_icon(true).placeholder_text("Password").hexpand(true).build();
+        entry.update_property(&[gtk::accessible::Property::Label(&format!("Password for {ssid}"))]);
+        let spinner = gtk::Spinner::new();
+        spinner.set_visible(false);
+        let connect = gtk::Button::builder().label("Connect").css_classes(["suggested-action"]).build();
+        let cancel = gtk::Button::builder().label("Cancel").build();
+        let error = caption("");
+        error.add_css_class("mj-error");
+        error.set_wrap(true);
+        error.set_xalign(0.0);
+        error.set_visible(false);
+        let buttons = hbox(6);
+        buttons.append(&spinner);
+        buttons.append(&spacer());
+        buttons.append(&cancel);
+        buttons.append(&connect);
+        form.append(&entry);
+        form.append(&error);
+        form.append(&buttons);
+        Self { ssid: ssid.to_owned(), form, entry, spinner, connect, cancel, error }
+    }
+
+    fn set_busy(&self, busy: bool) {
+        for w in [self.entry.upcast_ref::<gtk::Widget>(), self.connect.upcast_ref(), self.cancel.upcast_ref()] {
+            w.set_sensitive(!busy);
+        }
+        self.spinner.set_spinning(busy);
+        self.spinner.set_visible(busy);
+        if busy {
+            self.error.set_visible(false);
+        }
+    }
+
+    fn detach(&self) {
+        if let Some(parent) = self.form.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&self.form);
+        }
     }
 }
 
@@ -921,5 +1066,15 @@ mod tests {
         };
         assert_eq!(wifi_status(&on), "Basecamp");
         assert_eq!(wifi_icon(&on), Icon::Wifi(2));
+    }
+
+    #[test]
+    fn password_prompt_only_for_unknown_secured() {
+        let net =
+            |secured, connected, saved| WifiNetwork { ssid: "Basecamp".into(), signal: 60, secured, connected, saved };
+        assert!(needs_password(&net(true, false, false)));
+        assert!(!needs_password(&net(true, false, true)));
+        assert!(!needs_password(&net(false, false, false)));
+        assert!(!needs_password(&net(true, true, false)));
     }
 }

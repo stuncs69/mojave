@@ -30,3 +30,15 @@ window.mojave button.mj-notify-dnd:checked .mj-icon { color: @mj_accent; }
   border-bottom: 1px solid @mj_border;
 }
 .mj-notify-banner .mj-icon { color: @mj_fg_muted; }
+
+window.mojave popover.mj-notify-host,
+window.mojave popover.mj-notify-host > contents {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  margin: 0;
+}
+
+.mj-osd { padding: 2px 4px; }
+.mj-osd .mj-icon { color: @mj_fg_dim; }

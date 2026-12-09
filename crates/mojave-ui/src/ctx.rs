@@ -200,6 +200,11 @@ impl Notifier {
         }
     }
 
+    pub fn invoke(&self, id: u32, action: &str) {
+        self.emit(&Event::ActionInvoked { id, action: action.into() });
+        self.dismiss(id);
+    }
+
     pub fn clear(&self) {
         self.0.store.borrow_mut().clear();
         self.emit(&Event::NotificationsCleared);

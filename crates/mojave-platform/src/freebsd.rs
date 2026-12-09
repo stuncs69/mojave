@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mojave_core::config::PowerProfile;
+use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::system::{AppEntry, AudioState, BatteryInfo, Link, LinkKind, NetworkState, WifiNetwork};
 
 use crate::bspwm::Bspwm;
@@ -12,12 +12,16 @@ use crate::ifconfig::{self, Interface};
 use crate::sysinfo_monitor::SysinfoMonitor;
 use crate::{
     Apps, Audio, Display, Network, Platform, PlatformError, Power, Result, SessionAction, cmd, desktop_entry, sysctl,
+    wpa_ctrl, x11,
 };
 
 const AUDIO_TTL: Duration = Duration::from_secs(1);
 
 const SCAN_SETTLE: Duration = Duration::from_millis(1500);
 const DEFAULT_WLAN: &str = "wlan0";
+const SHOT_TIMEOUT: Duration = Duration::from_secs(120);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(20);
+const JOIN_POLL: Duration = Duration::from_millis(500);
 
 pub fn platform() -> Platform {
     Platform {
@@ -44,10 +48,15 @@ fn first_success(attempts: &[(&str, &dyn Fn() -> Result<()>)]) -> Result<()> {
     for (name, attempt) in attempts {
         match attempt() {
             Ok(()) => return Ok(()),
+            Err(PlatformError::Cancelled) => return Err(PlatformError::Cancelled),
             Err(e) => errors.push(format!("{name}: {e}")),
         }
     }
     Err(PlatformError::Command(errors.join("; ")))
+}
+
+fn have(program: &str) -> bool {
+    std::env::var_os("PATH").is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(program).is_file()))
 }
 
 struct BsdPower;
@@ -159,6 +168,50 @@ impl Display for BsdDisplay {
             ("feh", &|| cmd::run("feh", &["--no-fehbg", "--bg-fill", path])),
         ])
     }
+
+    fn screenshot(&self, mode: ScreenshotMode, path: &Path) -> Result<()> {
+        if !["maim", "scrot", "import"].into_iter().any(have) {
+            return Err(PlatformError::Command("install maim, scrot or ImageMagick to take screenshots".into()));
+        }
+        let p = path.to_str().ok_or_else(|| PlatformError::Command("screenshot path is not valid UTF-8".into()))?;
+        let timeout = if matches!(mode, ScreenshotMode::Screen) { cmd::SHORT } else { SHOT_TIMEOUT };
+        let run = |program: &str, args: &[&str]| {
+            if matches!(mode, ScreenshotMode::Screen) {
+                cmd::output_within(program, args, timeout).map(drop)
+            } else {
+                cmd::interactive(program, args, timeout)
+            }
+        };
+        let focused = || cmd::output("bspc", &["query", "-N", "-n", "focused"]).map(|id| id.trim().to_owned());
+        first_success(&[
+            ("maim", &|| match mode {
+                ScreenshotMode::Screen => run("maim", &[p]),
+                ScreenshotMode::Window => run("maim", &["-i", &focused()?, p]),
+                ScreenshotMode::Area => run("maim", &["-s", p]),
+            }),
+            ("scrot", &|| {
+                let args: &[&str] = match mode {
+                    ScreenshotMode::Screen => &["-o", p],
+                    ScreenshotMode::Window => &["-o", "-u", p],
+                    ScreenshotMode::Area => &["-o", "-s", p],
+                };
+                run("scrot", args)
+            }),
+            ("import", &|| match mode {
+                ScreenshotMode::Screen => run("import", &["-window", "root", p]),
+                ScreenshotMode::Window => run("import", &["-window", &focused()?, p]),
+                ScreenshotMode::Area => run("import", &[p]),
+            }),
+        ])?;
+        if have("xclip") {
+            let _ = cmd::spawn_detached("xclip", &["-selection", "clipboard", "-t", "image/png", "-i", p]);
+        }
+        Ok(())
+    }
+
+    fn idle_time(&self) -> Option<Duration> {
+        x11::idle_time()
+    }
 }
 
 struct BsdNetwork;
@@ -179,8 +232,13 @@ impl BsdNetwork {
     fn wpa_cli(iface: &str, args: &[&str]) -> Result<String> {
         let mut full = vec!["-i", iface];
         full.extend_from_slice(args);
-        let out = cmd::output("wpa_cli", &full)?;
-        if out.trim() == "FAIL" || out.contains("Failed to connect") {
+        let unreachable = || PlatformError::Command(wpa_ctrl::CTRL_HINT.into());
+        let out = cmd::output("wpa_cli", &full)
+            .map_err(|e| if e.to_string().contains("Failed to connect") { unreachable() } else { e })?;
+        if out.contains("Failed to connect") {
+            return Err(unreachable());
+        }
+        if out.trim() == "FAIL" {
             return Err(PlatformError::Command(format!("wpa_cli {}: {}", args.join(" "), out.trim())));
         }
         Ok(out)
@@ -192,6 +250,48 @@ impl BsdNetwork {
             Ok(())
         } else {
             Err(PlatformError::Command(format!("wpa_cli {}: {}", args.join(" "), out.trim())))
+        }
+    }
+
+    fn set_psk(iface: &str, id: &str, psk: &str) -> Result<()> {
+        let out = wpa_ctrl::request(iface, &format!("SET_NETWORK {id} psk {psk}"))?;
+        if out.trim() == "OK" {
+            Ok(())
+        } else {
+            Err(PlatformError::Command(format!("wpa_supplicant set_network psk: {}", out.trim())))
+        }
+    }
+
+    fn add_network(wlan: &str, ssid: &str, psk: Option<&str>) -> Result<String> {
+        let id = Self::wpa_cli(wlan, &["add_network"])?.lines().last().unwrap_or_default().trim().to_owned();
+        if id.parse::<u32>().is_err() {
+            return Err(PlatformError::Command(format!("wpa_cli add_network: {id}")));
+        }
+        let configured =
+            Self::wpa_ok(wlan, &["set_network", &id, "ssid", &parse::ssid_hex(ssid)]).and_then(|()| match psk {
+                Some(psk) => Self::set_psk(wlan, &id, psk),
+                None => Self::wpa_ok(wlan, &["set_network", &id, "key_mgmt", "NONE"]),
+            });
+        match configured {
+            Ok(()) => Ok(id),
+            Err(e) => {
+                let _ = Self::wpa_ok(wlan, &["remove_network", &id]);
+                Err(e)
+            }
+        }
+    }
+
+    fn joined(wlan: &str) -> bool {
+        let deadline = Instant::now() + JOIN_TIMEOUT;
+        loop {
+            thread::sleep(JOIN_POLL);
+            let status = Self::wpa_cli(wlan, &["status"]).ok();
+            if status.as_deref().and_then(parse::wpa_state) == Some("COMPLETED") {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
         }
     }
 }
@@ -242,7 +342,13 @@ impl Network for BsdNetwork {
             thread::sleep(SCAN_SETTLE);
         }
         let current = wlan.ssid.as_deref().filter(|_| wlan.is_linked());
-        Self::wpa_cli(&wlan.name, &["scan_results"]).map(|t| parse::scan_results(&t, current)).unwrap_or_default()
+        let saved = Self::wpa_cli(&wlan.name, &["list_networks"]).map(|t| parse::saved_ssids(&t)).unwrap_or_default();
+        let mut networks =
+            Self::wpa_cli(&wlan.name, &["scan_results"]).map(|t| parse::scan_results(&t, current)).unwrap_or_default();
+        for n in &mut networks {
+            n.saved = saved.contains(&n.ssid);
+        }
+        networks
     }
 
     fn set_wifi_enabled(&self, enabled: bool) -> Result<()> {
@@ -250,32 +356,51 @@ impl Network for BsdNetwork {
         doas(&["service", "netif", if enabled { "start" } else { "stop" }, &wlan]).map(drop)
     }
 
-    fn connect(&self, ssid: &str) -> Result<()> {
+    fn connect(&self, ssid: &str, passphrase: Option<&str>) -> Result<()> {
         let wlan = Self::wlan_name();
+        let psk = passphrase
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                parse::psk_arg(p).ok_or_else(|| PlatformError::Command("Wi-Fi passwords are 8 to 63 characters".into()))
+            })
+            .transpose()?;
         let saved = Self::wpa_cli(&wlan, &["list_networks"])?;
-        let id = match parse::network_id(&saved, ssid) {
-            Some(id) => id.to_string(),
+        let (id, added) = match parse::network_id(&saved, ssid) {
+            Some(id) => {
+                let id = id.to_string();
+                if let Some(psk) = &psk {
+                    Self::set_psk(&wlan, &id, psk)?;
+                }
+                (id, false)
+            }
             None => {
-                let open = Self::wpa_cli(&wlan, &["scan_results"])
+                let secured = Self::wpa_cli(&wlan, &["scan_results"])
                     .map(|t| parse::scan_results(&t, None))
                     .unwrap_or_default()
                     .into_iter()
-                    .any(|n| n.ssid == ssid && !n.secured);
-                if !open {
-                    return Err(PlatformError::Command(format!(
-                        "`{ssid}` is not a saved network; add it with its passphrase to wpa_supplicant.conf"
-                    )));
+                    .any(|n| n.ssid == ssid && n.secured);
+                if secured && psk.is_none() {
+                    return Err(PlatformError::Command(format!("`{ssid}` needs a password")));
                 }
-                let id = Self::wpa_cli(&wlan, &["add_network"])?.lines().last().unwrap_or_default().trim().to_owned();
-                if id.parse::<u32>().is_err() {
-                    return Err(PlatformError::Command(format!("wpa_cli add_network: {id}")));
-                }
-                Self::wpa_ok(&wlan, &["set_network", &id, "ssid", &format!("\"{ssid}\"")])?;
-                Self::wpa_ok(&wlan, &["set_network", &id, "key_mgmt", "NONE"])?;
-                id
+                (Self::add_network(&wlan, ssid, psk.as_deref())?, true)
             }
         };
-        Self::wpa_ok(&wlan, &["select_network", &id])
+        let selected = Self::wpa_ok(&wlan, &["select_network", &id]);
+        if selected.is_ok() && Self::joined(&wlan) {
+            let _ = Self::wpa_ok(&wlan, &["enable_network", "all"]);
+            let _ = Self::wpa_ok(&wlan, &["save_config"]);
+            return Ok(());
+        }
+        if added {
+            let _ = Self::wpa_ok(&wlan, &["remove_network", &id]);
+        }
+        let _ = Self::wpa_ok(&wlan, &["enable_network", "all"]);
+        selected?;
+        Err(PlatformError::Command(if psk.is_some() {
+            format!("Couldn't join `{ssid}`. Check the password and try again.")
+        } else {
+            format!("Couldn't join `{ssid}`.")
+        }))
     }
 }
 

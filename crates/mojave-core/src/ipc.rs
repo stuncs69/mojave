@@ -4,6 +4,7 @@ use crate::config::Action;
 use crate::notify::{NewNotification, Notification};
 use crate::phase::{AppearanceMode, Phase, PhaseState, Sun};
 use crate::system::{SystemSample, WorkspaceInfo};
+use crate::tray::{TrayItem, TrayMenuItem};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 
@@ -27,6 +28,13 @@ pub enum Request {
     Workspaces,
     FocusWorkspace { index: u32 },
     Action(Action),
+    InvokeAction { id: u32, action: String },
+    Tray,
+    TrayActivate { id: String, x: i32, y: i32 },
+    TraySecondaryActivate { id: String, x: i32, y: i32 },
+    TrayScroll { id: String, delta: i32, vertical: bool },
+    TrayMenu { id: String },
+    TrayMenuClick { id: String, item: i32 },
     Subscribe { topics: Vec<Topic> },
 }
 
@@ -39,6 +47,22 @@ pub enum Topic {
     Workspaces,
     System,
     Actions,
+    Tray,
+    Osd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsdKind {
+    Volume,
+    Brightness,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Osd {
+    pub kind: OsdKind,
+    pub level: f32,
+    pub muted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,6 +100,8 @@ pub enum Response {
     Config { value: String },
     System(SystemSample),
     Workspaces(Vec<WorkspaceInfo>),
+    Tray(Vec<TrayItem>),
+    TrayMenu(Vec<TrayMenuItem>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +109,7 @@ pub enum Response {
 pub enum Event {
     Appearance(AppearanceInfo),
     Notification { notification: Notification, popup: bool },
+    ActionInvoked { id: u32, action: String },
     NotificationClosed { id: u32 },
     NotificationsCleared,
     DoNotDisturb { enabled: bool },
@@ -90,6 +117,8 @@ pub enum Event {
     Workspaces(Vec<WorkspaceInfo>),
     System(SystemSample),
     Action(Action),
+    Tray(Vec<TrayItem>),
+    Osd(Osd),
 }
 
 impl Event {
@@ -97,6 +126,7 @@ impl Event {
         match self {
             Event::Appearance(_) => Topic::Appearance,
             Event::Notification { .. }
+            | Event::ActionInvoked { .. }
             | Event::NotificationClosed { .. }
             | Event::NotificationsCleared
             | Event::DoNotDisturb { .. } => Topic::Notifications,
@@ -104,6 +134,8 @@ impl Event {
             Event::Workspaces(_) => Topic::Workspaces,
             Event::System(_) => Topic::System,
             Event::Action(_) => Topic::Actions,
+            Event::Tray(_) => Topic::Tray,
+            Event::Osd(_) => Topic::Osd,
         }
     }
 }

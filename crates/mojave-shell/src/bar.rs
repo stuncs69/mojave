@@ -11,6 +11,8 @@ use mojave_core::system::{BatteryState, LinkKind, WorkspaceInfo};
 use mojave_ui::widgets::{hbox, label};
 use mojave_ui::{Ctx, Icon, IconView, appearance, format, widgets::Sparkline};
 
+use crate::tray::Tray;
+
 pub struct Bar {
     pub widget: gtk::CenterBox,
     ws_box: gtk::Box,
@@ -80,6 +82,9 @@ impl Bar {
 
         let right = hbox(12);
         right.set_valign(gtk::Align::Center);
+        if !ctx.preview {
+            right.append(&Tray::new(ctx).widget);
+        }
 
         let phase_icon = IconView::new(Icon::Adaptive, 13);
         let phase_label = label("", &[]);
@@ -208,6 +213,7 @@ impl Bar {
             net.set_tooltip_text(Some(&format!("↓ {}   ↑ {}", format::rate(s.net_rx_bps), format::rate(s.net_tx_bps))));
         });
 
+        let c = ctx.clone();
         let apply_status = move |st: &mojave_ui::Status| {
             match &st.network.link {
                 Some(l) if l.kind == LinkKind::Wifi => {
@@ -248,7 +254,7 @@ impl Bar {
                         None => state.to_string(),
                     };
                     bat.set_tooltip_text(Some(&tip));
-                    if b.percent <= 15.0 && !charging {
+                    if b.percent <= c.config.get().power.low_battery_percent as f32 && !charging {
                         bat.add_css_class("mj-accent-text")
                     } else {
                         bat.remove_css_class("mj-accent-text")

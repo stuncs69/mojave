@@ -70,7 +70,7 @@ impl Notifications {
     }
 
     fn get_capabilities(&self) -> Vec<&'static str> {
-        vec!["body", "icon-static", "persistence"]
+        vec!["actions", "body", "icon-static", "persistence"]
     }
 
     fn get_server_information(&self) -> (&'static str, &'static str, &'static str, &'static str) {
@@ -79,6 +79,9 @@ impl Notifications {
 
     #[zbus(signal)]
     async fn notification_closed(emitter: &SignalEmitter<'_>, id: u32, reason: u32) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn action_invoked(emitter: &SignalEmitter<'_>, id: u32, action_key: &str) -> zbus::Result<()>;
 }
 
 pub async fn serve(daemon: Arc<Daemon>) {
@@ -98,13 +101,23 @@ async fn run(daemon: Arc<Daemon>) -> zbus::Result<()> {
     eprintln!("mojaved: serving {NAME} on the session bus");
     let emitter = SignalEmitter::new(&conn, PATH)?;
     loop {
-        let closed: Vec<u32> = match events.recv().await {
-            Ok(Event::NotificationClosed { id }) => {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => return Ok(()),
+        };
+        let closed: Vec<u32> = match event {
+            Event::ActionInvoked { id, action } => {
+                if open.lock().unwrap_or_else(PoisonError::into_inner).contains(&id) {
+                    Notifications::action_invoked(&emitter, id, &action).await?;
+                }
+                continue;
+            }
+            Event::NotificationClosed { id } => {
                 open.lock().unwrap_or_else(PoisonError::into_inner).remove(&id).then_some(id).into_iter().collect()
             }
-            Ok(Event::NotificationsCleared) => open.lock().unwrap_or_else(PoisonError::into_inner).drain().collect(),
-            Ok(_) | Err(RecvError::Lagged(_)) => continue,
-            Err(RecvError::Closed) => return Ok(()),
+            Event::NotificationsCleared => open.lock().unwrap_or_else(PoisonError::into_inner).drain().collect(),
+            _ => continue,
         };
         for id in closed {
             Notifications::notification_closed(&emitter, id, REASON_DISMISSED).await?;

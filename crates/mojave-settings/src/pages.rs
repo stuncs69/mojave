@@ -196,6 +196,17 @@ pub fn power(ctx: &Ctx) -> gtk::Widget {
         &[
             profile,
             row(
+                "Lock after idle",
+                &form::spin(
+                    ctx,
+                    (0.0, 240.0, 5.0),
+                    0,
+                    |c| u(c.power.idle_lock_minutes),
+                    |c, v| c.power.idle_lock_minutes = to_u32(v),
+                ),
+                "Minutes without input before the screen locks; 0 never locks.",
+            ),
+            row(
                 "Idle suspend",
                 &form::spin(
                     ctx,

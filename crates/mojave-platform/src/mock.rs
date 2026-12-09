@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use mojave_core::config::PowerProfile;
+use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::rng::Rng;
 use mojave_core::system::{
     AppEntry, AudioState, BatteryInfo, BatteryState, DiskInfo, HostInfo, Link, LinkKind, NetworkState, ProcessInfo,
@@ -105,6 +105,13 @@ const PROCESSES: &[Proc] = &[
 const NETWORKS: &[(&str, u8, bool)] =
     &[("mojave-lab", 74, true), ("guest-5g", 58, false), ("print-shop", 41, true), ("cafe-annex", 23, true)];
 
+const PNG_1X1: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+    0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4, 0x89, 0x00, 0x00, 0x00, 0x0b, 0x49,
+    0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0x60, 0x00, 0x02, 0x00, 0x00, 0x05, 0x00, 0x01, 0xe9, 0xfa, 0xdc, 0xd8, 0x00,
+    0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
 struct State {
     rng: Rng,
     tick: u64,
@@ -120,6 +127,7 @@ struct State {
     brightness: f32,
     wifi: bool,
     ssid: Option<String>,
+    saved: Vec<String>,
     profile: PowerProfile,
     killed: Vec<u32>,
     focused_ws: u32,
@@ -145,6 +153,7 @@ impl Mock {
             brightness: 0.7,
             wifi: true,
             ssid: Some(NETWORKS[0].0.into()),
+            saved: vec![NETWORKS[0].0.into()],
             profile: PowerProfile::Balanced,
             killed: Vec::new(),
             focused_ws: 0,
@@ -347,6 +356,11 @@ impl Display for Mock {
     fn set_wallpaper(&self, _path: &Path) -> Result<()> {
         Ok(())
     }
+
+    fn screenshot(&self, _mode: ScreenshotMode, path: &Path) -> Result<()> {
+        std::fs::write(path, PNG_1X1)?;
+        Ok(())
+    }
 }
 
 impl Network for Mock {
@@ -374,6 +388,7 @@ impl Network for Mock {
                 signal,
                 secured,
                 connected: s.ssid.as_deref() == Some(ssid),
+                saved: s.saved.iter().any(|x| x == ssid),
             })
             .collect()
     }
@@ -387,17 +402,27 @@ impl Network for Mock {
         Ok(())
     }
 
-    fn connect(&self, ssid: &str) -> Result<()> {
+    fn connect(&self, ssid: &str, passphrase: Option<&str>) -> Result<()> {
         let mut s = self.lock();
         if !s.wifi {
             return Err(PlatformError::Command("Wi-Fi is off".into()));
         }
-        if NETWORKS.iter().any(|n| n.0 == ssid) {
-            s.ssid = Some(ssid.into());
-            Ok(())
-        } else {
-            Err(PlatformError::Command(format!("network `{ssid}` not in range")))
+        let Some(&(_, _, secured)) = NETWORKS.iter().find(|n| n.0 == ssid) else {
+            return Err(PlatformError::Command(format!("network `{ssid}` not in range")));
+        };
+        let passphrase = passphrase.filter(|p| !p.is_empty());
+        let known = s.saved.iter().any(|x| x == ssid);
+        if secured && !known && passphrase.is_none() {
+            return Err(PlatformError::Command(format!("`{ssid}` needs a password")));
         }
+        if passphrase == Some("wrong") {
+            return Err(PlatformError::Command(format!("Couldn't join `{ssid}`. Check the password and try again.")));
+        }
+        if !known {
+            s.saved.push(ssid.into());
+        }
+        s.ssid = Some(ssid.into());
+        Ok(())
     }
 }
 
@@ -476,10 +501,51 @@ mod tests {
         p.network.set_wifi_enabled(false).unwrap();
         assert!(p.network.state().link.is_none());
         assert!(p.network.scan().is_empty());
-        assert!(p.network.connect("guest-5g").is_err());
+        assert!(p.network.connect("guest-5g", None).is_err());
         p.network.set_wifi_enabled(true).unwrap();
-        p.network.connect("guest-5g").unwrap();
+        p.network.connect("guest-5g", None).unwrap();
         assert_eq!(p.network.state().link.unwrap().name, "guest-5g");
+    }
+
+    #[test]
+    fn secured_networks_need_the_right_password() {
+        let p = platform();
+        let err = |r: Result<()>| r.unwrap_err().to_string();
+        assert!(err(p.network.connect("print-shop", None)).contains("needs a password"));
+        assert!(err(p.network.connect("print-shop", Some("wrong"))).contains("Check the password"));
+        assert!(p.network.scan().iter().all(|n| n.ssid != "print-shop" || !n.saved));
+        p.network.connect("print-shop", Some("correct horse")).unwrap();
+        assert!(p.network.scan().iter().any(|n| n.ssid == "print-shop" && n.saved && n.connected));
+        p.network.connect("mojave-lab", None).unwrap();
+        p.network.connect("print-shop", None).unwrap();
+    }
+
+    #[test]
+    fn screenshot_is_a_valid_png() {
+        fn crc32(data: &[u8]) -> u32 {
+            !data.iter().fold(!0u32, |mut c, &b| {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+                }
+                c
+            })
+        }
+        let path = std::env::temp_dir().join("mojave-mock-shot.png");
+        platform().display.screenshot(ScreenshotMode::Screen, &path).unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let mut rest = &bytes[8..];
+        let mut kinds = Vec::new();
+        while !rest.is_empty() {
+            let len = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            let body = &rest[4..8 + len];
+            assert_eq!(u32::from_be_bytes(rest[8 + len..12 + len].try_into().unwrap()), crc32(body));
+            kinds.push(String::from_utf8_lossy(&body[..4]).into_owned());
+            rest = &rest[12 + len..];
+        }
+        assert_eq!(kinds, ["IHDR", "IDAT", "IEND"]);
     }
 
     #[test]

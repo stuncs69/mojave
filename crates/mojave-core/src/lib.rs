@@ -8,6 +8,7 @@ pub mod rng;
 pub mod system;
 pub mod tiling;
 pub mod time;
+pub mod tray;
 
 pub use config::Config;
 pub use phase::{AppearanceMode, Phase, PhaseState};

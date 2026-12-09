@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mojave_core::config::Action;
+use mojave_core::config::{Action, ScreenshotMode};
 use mojave_core::ipc::{Client, Request, Response, Topic};
 use mojave_core::notify::{NewNotification, Urgency};
 use mojave_core::phase::{AppearanceMode, Phase};
@@ -162,6 +162,18 @@ enum ActionName {
     Monocle,
     NextPhase,
     Logout,
+    Lock,
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    BrightnessUp,
+    BrightnessDown,
+    PlayPause,
+    Next,
+    Previous,
+    ScreenshotScreen,
+    ScreenshotWindow,
+    ScreenshotArea,
     Workspace,
 }
 
@@ -173,6 +185,8 @@ enum TopicArg {
     Workspaces,
     System,
     Actions,
+    Tray,
+    Osd,
 }
 
 impl From<TopicArg> for Topic {
@@ -184,6 +198,8 @@ impl From<TopicArg> for Topic {
             TopicArg::Workspaces => Topic::Workspaces,
             TopicArg::System => Topic::System,
             TopicArg::Actions => Topic::Actions,
+            TopicArg::Tray => Topic::Tray,
+            TopicArg::Osd => Topic::Osd,
         }
     }
 }
@@ -231,6 +247,18 @@ fn action(name: ActionName, n: Option<u32>) -> Res<Action> {
         ActionName::Monocle => Action::ToggleMonocle,
         ActionName::NextPhase => Action::NextPhase,
         ActionName::Logout => Action::Logout,
+        ActionName::Lock => Action::Lock,
+        ActionName::VolumeUp => Action::VolumeUp,
+        ActionName::VolumeDown => Action::VolumeDown,
+        ActionName::Mute => Action::ToggleMute,
+        ActionName::BrightnessUp => Action::BrightnessUp,
+        ActionName::BrightnessDown => Action::BrightnessDown,
+        ActionName::PlayPause => Action::MediaPlayPause,
+        ActionName::Next => Action::MediaNext,
+        ActionName::Previous => Action::MediaPrevious,
+        ActionName::ScreenshotScreen => Action::Screenshot(ScreenshotMode::Screen),
+        ActionName::ScreenshotWindow => Action::Screenshot(ScreenshotMode::Window),
+        ActionName::ScreenshotArea => Action::Screenshot(ScreenshotMode::Area),
         ActionName::Workspace => match n {
             Some(n @ 1..) => Action::Workspace(n),
             _ => return Err("usage: mojavectl action workspace N (N ≥ 1)".into()),
@@ -359,7 +387,18 @@ fn dispatch(ctl: &Ctl, command: Command) -> Res {
             other => unexpected(other),
         }),
         Command::Workspace { n } => ctl.run(Request::FocusWorkspace { index: n - 1 }, |_| String::new()),
-        Command::Action { name, n } => ctl.run(Request::Action(action(name, n)?), |_| String::new()),
+        Command::Action { name, n } => {
+            let action = action(name, n)?;
+            let mut c = ctl.connect()?;
+            if matches!(action, Action::Screenshot(_)) {
+                c.set_timeout(None).map_err(|e| e.to_string())?;
+            }
+            let response = call(&mut c, Request::Action(action))?;
+            if ctl.json {
+                print_json(&response);
+            }
+            Ok(())
+        }
         Command::Events { topics } => events(ctl, topics),
         Command::Sysinfo => sysinfo(ctl),
         Command::Theme { phase, format } => theme(ctl, phase, format),
@@ -477,7 +516,16 @@ fn print_config(ctl: &Ctl, response: &Response) {
 
 fn events(ctl: &Ctl, topics: Vec<TopicArg>) -> Res {
     let topics: Vec<Topic> = if topics.is_empty() {
-        vec![Topic::Appearance, Topic::Notifications, Topic::Config, Topic::Workspaces, Topic::System, Topic::Actions]
+        vec![
+            Topic::Appearance,
+            Topic::Notifications,
+            Topic::Config,
+            Topic::Workspaces,
+            Topic::System,
+            Topic::Actions,
+            Topic::Tray,
+            Topic::Osd,
+        ]
     } else {
         topics.into_iter().map(Topic::from).collect()
     };

@@ -21,6 +21,16 @@ pub fn action_command(action: &Action, config: &Config) -> String {
         Action::ToggleMonocle => "bspc desktop -l next".into(),
         Action::NextPhase => "mojavectl phase next".into(),
         Action::Logout => "bspc quit".into(),
+        Action::Lock => "mojavectl action lock".into(),
+        Action::VolumeUp => "mojavectl action volume-up".into(),
+        Action::VolumeDown => "mojavectl action volume-down".into(),
+        Action::ToggleMute => "mojavectl action mute".into(),
+        Action::BrightnessUp => "mojavectl action brightness-up".into(),
+        Action::BrightnessDown => "mojavectl action brightness-down".into(),
+        Action::MediaPlayPause => "mojavectl action play-pause".into(),
+        Action::MediaNext => "mojavectl action next".into(),
+        Action::MediaPrevious => "mojavectl action previous".into(),
+        Action::Screenshot(mode) => format!("mojavectl action screenshot-{}", mode.label()),
         Action::Exec(cmd) => cmd.clone(),
     }
 }
@@ -104,8 +114,10 @@ mod tests {
         let c = Config::default();
         let out = sxhkdrc(&c);
         assert!(out.contains("super + Return\n\txterm\n"));
+        assert!(out.contains("XF86AudioRaiseVolume\n\tmojavectl action volume-up\n"));
+        assert!(out.contains("shift + Print\n\tmojavectl action screenshot-area\n"));
+        assert_eq!(out.matches("\n# ").count(), c.keybindings.0.len());
         assert!(out.contains("super + shift + 3\n\tbspc node -d '^3'\n"));
-        assert_eq!(out.matches("\nsuper").count(), c.keybindings.0.len());
     }
 
     #[test]

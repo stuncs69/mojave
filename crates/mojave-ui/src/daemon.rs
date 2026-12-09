@@ -58,6 +58,10 @@ pub fn bridge(ctx: &Ctx) {
                 Event::NotificationClosed { id } => {
                     ids.borrow_mut().remove(id).map(|remote| Request::Dismiss { id: remote })
                 }
+                Event::ActionInvoked { id, action } => ids
+                    .borrow_mut()
+                    .remove(id)
+                    .map(|remote| Request::InvokeAction { id: remote, action: action.clone() }),
                 Event::NotificationsCleared if !ids.borrow().is_empty() => {
                     ids.borrow_mut().clear();
                     Some(Request::ClearNotifications)

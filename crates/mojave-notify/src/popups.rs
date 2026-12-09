@@ -16,6 +16,10 @@ const TRANSITION_MS: u32 = 150;
 const GRACE: Duration = Duration::from_millis(1500);
 
 pub fn popups(ctx: &Ctx) -> gtk::Widget {
+    observed(ctx, |_| {})
+}
+
+pub(crate) fn observed(ctx: &Ctx, changed: impl Fn(usize) + 'static) -> gtk::Widget {
     crate::install_css();
     let stack = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
@@ -30,6 +34,7 @@ pub fn popups(ctx: &Ctx) -> gtk::Widget {
         ages: Ages::attach(&stack),
         stack: stack.downgrade(),
         items: RefCell::default(),
+        changed: Box::new(changed),
     });
 
     let weak = Rc::downgrade(&state);
@@ -57,6 +62,7 @@ struct State {
     ages: Rc<Ages>,
     stack: glib::WeakRef<gtk::Box>,
     items: RefCell<Vec<Popup>>,
+    changed: Box<dyn Fn(usize)>,
 }
 
 struct Popup {
@@ -86,18 +92,21 @@ impl State {
             .transition_duration(TRANSITION_MS)
             .child(&card)
             .build();
-        let weak_stack = self.stack.clone();
+        let weak_state = Rc::downgrade(self);
         revealer.connect_child_revealed_notify(move |r| {
             if !r.reveals_child()
                 && !r.is_child_revealed()
-                && let Some(s) = weak_stack.upgrade()
+                && let Some(s) = weak_state.upgrade()
+                && let Some(stack) = s.stack.upgrade()
             {
-                s.remove(r);
+                stack.remove(r);
+                s.report(&stack);
             }
         });
         stack.prepend(&revealer);
         revealer.set_reveal_child(true);
         self.items.borrow_mut().insert(0, Popup { id: n.id, revealer, countdown });
+        self.report(&stack);
 
         let max = self.ctx.config.get().notifications.max_visible.max(1) as usize;
         loop {
@@ -122,15 +131,17 @@ impl State {
         self.ages.track(&c.age, n.timestamp);
         let id = n.id;
 
-        let click = gtk::GestureClick::new();
-        let weak = Rc::downgrade(self);
-        click.connect_released(move |g, _, _, _| {
-            g.set_state(gtk::EventSequenceState::Claimed);
-            if let Some(s) = weak.upgrade() {
-                s.hide(id, gtk::RevealerTransitionType::SlideUp);
-            }
-        });
-        c.root.add_controller(click);
+        if !n.actions.iter().any(|(key, _)| key == "default") {
+            let click = gtk::GestureClick::new();
+            let weak = Rc::downgrade(self);
+            click.connect_released(move |g, _, _, _| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(s) = weak.upgrade() {
+                    s.hide(id, gtk::RevealerTransitionType::SlideUp);
+                }
+            });
+            c.root.add_controller(click);
+        }
 
         let timeout = self.ctx.config.get().notifications.timeout_secs;
 
@@ -173,6 +184,16 @@ impl State {
         };
         popup.revealer.set_transition_type(transition);
         popup.revealer.set_reveal_child(false);
+    }
+
+    fn report(&self, stack: &gtk::Box) {
+        let mut count = 0;
+        let mut child = stack.first_child();
+        while let Some(c) = child {
+            count += 1;
+            child = c.next_sibling();
+        }
+        (self.changed)(count);
     }
 }
 

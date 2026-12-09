@@ -4,6 +4,7 @@ use std::thread;
 use gtk::glib;
 use gtk::prelude::*;
 use mojave_core::config::Action;
+use mojave_core::ipc::{Event, Request, Response, Topic};
 use mojave_core::phase::AppearanceMode;
 use mojave_platform::{Platform, PlatformError};
 use mojave_theme::export;
@@ -38,7 +39,19 @@ impl Host for SessionHost {
                     }
                 });
             }
-
+            action if action.runs_in_daemon() => {
+                let req = Request::Action(action.clone());
+                let (ctx, label) = (self.ctx.clone(), action.label());
+                glib::spawn_future_local(async move {
+                    match daemon::request(req).await {
+                        Ok(Response::Error { message }) => {
+                            ctx.notify(&label, "Action failed", &message, None);
+                        }
+                        Err(e) => eprintln!("mojave-shell: {e}"),
+                        Ok(_) => {}
+                    }
+                });
+            }
             other => standalone::spawn_shell(&export::action_command(other, &self.ctx.config.get())),
         }
     }
@@ -76,6 +89,20 @@ fn watch_workspaces(ctx: &Ctx, bar: &Rc<Bar>) {
     });
 }
 
+fn watch_osd(ctx: &Ctx, bar: &Rc<Bar>) {
+    let indicator = mojave_notify::indicator(&bar.widget);
+    let rx = daemon::subscribe(vec![Topic::Osd]);
+    let ctx = ctx.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(event) = rx.recv().await {
+            if let Event::Osd(osd) = event {
+                indicator.show(&osd);
+                ctx.feed.refresh_status();
+            }
+        }
+    });
+}
+
 pub fn run() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id("org.mojave.Shell").build();
     app.connect_activate(|app| {
@@ -105,6 +132,8 @@ pub fn run() -> glib::ExitCode {
         ctx.set_host(Rc::new(SessionHost { ctx: ctx.clone(), bar: bar.clone() }));
         watch_workspaces(&ctx, &bar);
         daemon::bridge(&ctx);
+        mojave_notify::popup_host(&ctx, &bar.widget);
+        watch_osd(&ctx, &bar);
         window.present();
     });
     app.run_with_args::<&str>(&[])

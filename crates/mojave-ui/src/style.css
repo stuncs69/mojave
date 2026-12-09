@@ -361,3 +361,6 @@ window.mojave .mj-statusbar button.mj-ws.urgent { box-shadow: inset 0 -2px @mj_a
 .mj-notification.critical { border-color: @mj_accent; }
 
 window.mojave popover.mj-bar-popover > contents { padding: 0; }
+
+/* tray */
+window.mojave .mj-statusbar button.mj-icon-button.mj-attention { color: @mj_accent; }

@@ -153,6 +153,7 @@ pub fn event(e: &Event) -> String {
             let silent = if *popup { "" } else { " (silent)" };
             format!("notification #{} {}: {}{silent}", n.id, n.app, n.summary)
         }
+        Event::ActionInvoked { id, action } => format!("notification-action #{id} {action}"),
         Event::NotificationClosed { id } => format!("notification-closed #{id}"),
         Event::NotificationsCleared => "notifications-cleared".into(),
         Event::DoNotDisturb { enabled } => format!("do-not-disturb {}", if *enabled { "on" } else { "off" }),
@@ -171,6 +172,19 @@ pub fn event(e: &Event) -> String {
             bytes(s.net_tx_bps)
         ),
         Event::Action(a) => format!("action {}", a.label()),
+        Event::Tray(items) => {
+            let names: Vec<&str> =
+                items.iter().map(|i| if i.title.is_empty() { i.id.as_str() } else { i.title.as_str() }).collect();
+            format!("tray {}", names.join(", "))
+        }
+        Event::Osd(o) => {
+            let kind = match o.kind {
+                mojave_core::ipc::OsdKind::Volume => "volume",
+                mojave_core::ipc::OsdKind::Brightness => "brightness",
+            };
+            let muted = if o.muted { " (muted)" } else { "" };
+            format!("osd {kind} {:.0}%{muted}", o.level * 100.0)
+        }
     }
 }
 

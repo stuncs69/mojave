@@ -1,6 +1,6 @@
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -14,6 +14,27 @@ pub fn output(program: &str, args: &[&str]) -> Result<String> {
 }
 
 pub fn output_within(program: &str, args: &[&str], timeout: Duration) -> Result<String> {
+    let out = captured(program, args, timeout)?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(failure(program, args, out.status, &out.stderr, &out.stdout))
+    }
+}
+
+pub fn interactive(program: &str, args: &[&str], timeout: Duration) -> Result<()> {
+    let out = captured(program, args, timeout)?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    if out.status.code() == Some(1) && (text.trim().is_empty() || text.to_lowercase().contains("cancel")) {
+        return Err(PlatformError::Cancelled);
+    }
+    Err(failure(program, args, out.status, &out.stderr, &out.stdout))
+}
+
+fn captured(program: &str, args: &[&str], timeout: Duration) -> Result<Output> {
     let child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
@@ -37,11 +58,7 @@ pub fn output_within(program: &str, args: &[&str], timeout: Duration) -> Result<
             )));
         }
     };
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(failure(program, args, out.status, &out.stderr, &out.stdout))
-    }
+    Ok(out)
 }
 
 pub fn run(program: &str, args: &[&str]) -> Result<()> {

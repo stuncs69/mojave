@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mojave_core::config::PowerProfile;
+use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::system::{
     AppEntry, AudioState, BatteryInfo, BatteryState, Link, LinkKind, NetworkState, WifiNetwork, WorkspaceInfo,
 };
@@ -15,6 +15,8 @@ use crate::{
 const AUDIO_TTL: Duration = Duration::from_secs(1);
 const AUDIO_DEVICE_TTL: Duration = Duration::from_secs(30);
 const NETWORK_TTL: Duration = Duration::from_secs(2);
+const SHOT_TIMEOUT: Duration = Duration::from_secs(120);
+const JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn platform() -> Platform {
     Platform {
@@ -220,6 +222,20 @@ impl Display for MacDisplay {
     fn set_wallpaper(&self, _path: &Path) -> Result<()> {
         Err(PlatformError::Unsupported("changing the macOS desktop picture"))
     }
+
+    fn screenshot(&self, mode: ScreenshotMode, path: &Path) -> Result<()> {
+        let path = path.to_str().ok_or_else(|| PlatformError::Command("screenshot path is not valid UTF-8".into()))?;
+        let (args, timeout): (&[&str], _) = match mode {
+            ScreenshotMode::Screen => (&["-x", path], cmd::SHORT),
+            ScreenshotMode::Window => (&["-x", "-W", path], SHOT_TIMEOUT),
+            ScreenshotMode::Area => (&["-x", "-i", path], SHOT_TIMEOUT),
+        };
+        cmd::output_within("screencapture", args, timeout).map(drop)
+    }
+
+    fn idle_time(&self) -> Option<Duration> {
+        cmd::output("ioreg", &["-c", "IOHIDSystem", "-d", "4"]).ok().and_then(|t| parse_hid_idle(&t))
+    }
 }
 
 struct HardwarePort {
@@ -298,7 +314,13 @@ impl Network for MacNetwork {
         let Ok(summary) = cmd::output("ipconfig", &["getsummary", dev]) else { return Vec::new() };
         let Some(ssid) = parse_summary_ssid(&summary) else { return Vec::new() };
         let secured = summary_value(&summary, "Security").is_some_and(|s| !matches!(s, "None" | "Open" | "OPEN"));
-        vec![WifiNetwork { ssid: ssid.unwrap_or_else(|| dev.to_owned()), signal: 0, secured, connected: true }]
+        vec![WifiNetwork {
+            ssid: ssid.unwrap_or_else(|| dev.to_owned()),
+            signal: 0,
+            secured,
+            connected: true,
+            saved: true,
+        }]
     }
 
     fn set_wifi_enabled(&self, enabled: bool) -> Result<()> {
@@ -314,8 +336,19 @@ impl Network for MacNetwork {
         Ok(())
     }
 
-    fn connect(&self, _ssid: &str) -> Result<()> {
-        Err(PlatformError::Unsupported("joining Wi-Fi networks on macOS"))
+    fn connect(&self, ssid: &str, passphrase: Option<&str>) -> Result<()> {
+        let ports = Self::ports();
+        let dev =
+            Self::wifi_device(&ports).ok_or(PlatformError::Unsupported("Wi-Fi on a Mac without Wi-Fi hardware"))?;
+        let mut args = vec!["-setairportnetwork", dev, ssid];
+        args.extend(passphrase.filter(|p| !p.is_empty()));
+        let out = cmd::output_within("networksetup", &args, JOIN_TIMEOUT)?;
+        self.state.invalidate();
+        if out.trim().is_empty() {
+            Ok(())
+        } else {
+            Err(PlatformError::Command(format!("networksetup: {}", out.trim())))
+        }
     }
 }
 
@@ -332,6 +365,13 @@ fn parse_hardware_ports(text: &str) -> Vec<HardwarePort> {
         }
     }
     ports
+}
+
+fn parse_hid_idle(text: &str) -> Option<Duration> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.split_once('=')?;
+        (key.trim() == "\"HIDIdleTime\"").then(|| value.trim().parse().ok().map(Duration::from_nanos))?
+    })
 }
 
 fn summary_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
@@ -490,5 +530,13 @@ mod tests {
         assert_eq!(summary_value(redacted, "Security"), Some("WPA2_PSK"));
         assert_eq!(parse_summary_ssid("<dictionary> {\n  SSID : home net\n}\n"), Some(Some("home net".into())));
         assert_eq!(parse_summary_ssid("<dictionary> {\n  InterfaceType : WiFi\n}\n"), None);
+    }
+
+    #[test]
+    fn hid_idle_time() {
+        let text = "    | |   \"HIDIdleTime\" = 2500000000\n    | |   \"HIDIdleTimeOther\" = 7\n";
+        assert_eq!(parse_hid_idle(text), Some(Duration::from_millis(2500)));
+        assert_eq!(parse_hid_idle("    \"HIDIdleTime\" = abc\n"), None);
+        assert_eq!(parse_hid_idle("nothing here\n"), None);
     }
 }

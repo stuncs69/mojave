@@ -106,6 +106,8 @@ pub struct WifiNetwork {
     pub signal: u8,
     pub secured: bool,
     pub connected: bool,
+    #[serde(default)]
+    pub saved: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

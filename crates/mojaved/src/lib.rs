@@ -1,11 +1,17 @@
+mod actions;
 mod appearance;
 mod clock;
 mod daemon;
 #[cfg(feature = "dbus")]
 mod dbus;
 mod hub;
+mod mpris;
+mod power;
+#[cfg(feature = "dbus")]
+mod screensaver;
 mod server;
 mod tasks;
+mod tray;
 
 use std::io;
 use std::path::PathBuf;
@@ -52,9 +58,15 @@ pub async fn run(options: Options, mut control: mpsc::Receiver<Control>) -> io::
         tokio::spawn(appearance::task(daemon.clone())),
         tokio::spawn(tasks::system(daemon.clone())),
         tokio::spawn(tasks::config_poll(daemon.clone())),
+        tokio::spawn(power::battery(daemon.clone())),
+        tokio::spawn(power::idle(daemon.clone())),
     ];
     #[cfg(feature = "dbus")]
-    tasks.push(tokio::spawn(dbus::serve(daemon.clone())));
+    tasks.extend([
+        tokio::spawn(dbus::serve(daemon.clone())),
+        tokio::spawn(tray::serve(daemon.clone())),
+        tokio::spawn(screensaver::serve(daemon.clone())),
+    ]);
     tasks::watch_workspaces(&daemon);
 
     let serve = server::serve(listener, daemon.clone());

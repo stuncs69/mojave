@@ -1,8 +1,9 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
-use mojave_core::config::PowerProfile;
+use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::system::{
     AppEntry, AudioState, BatteryInfo, HostInfo, NetworkState, ProcessInfo, SystemSample, WifiNetwork, WorkspaceInfo,
 };
@@ -16,6 +17,7 @@ pub enum PlatformError {
     Unsupported(&'static str),
     Command(String),
     Io(std::io::Error),
+    Cancelled,
 }
 
 impl fmt::Display for PlatformError {
@@ -24,6 +26,7 @@ impl fmt::Display for PlatformError {
             PlatformError::Unsupported(what) => write!(f, "{what} is not supported on this platform"),
             PlatformError::Command(msg) => f.write_str(msg),
             PlatformError::Io(e) => write!(f, "{e}"),
+            PlatformError::Cancelled => f.write_str("cancelled"),
         }
     }
 }
@@ -92,13 +95,21 @@ pub trait Display: Send + Sync {
     fn set_brightness(&self, value: f32) -> Result<()>;
 
     fn set_wallpaper(&self, path: &Path) -> Result<()>;
+
+    fn screenshot(&self, _mode: ScreenshotMode, _path: &Path) -> Result<()> {
+        Err(PlatformError::Unsupported("screenshots"))
+    }
+
+    fn idle_time(&self) -> Option<Duration> {
+        None
+    }
 }
 
 pub trait Network: Send + Sync {
     fn state(&self) -> NetworkState;
     fn scan(&self) -> Vec<WifiNetwork>;
     fn set_wifi_enabled(&self, enabled: bool) -> Result<()>;
-    fn connect(&self, ssid: &str) -> Result<()>;
+    fn connect(&self, ssid: &str, passphrase: Option<&str>) -> Result<()>;
 }
 
 pub trait WindowManager: Send + Sync {
@@ -179,3 +190,9 @@ mod ifconfig;
 
 #[cfg(any(target_os = "freebsd", test))]
 mod freebsd_parse;
+
+#[cfg(target_os = "freebsd")]
+mod x11;
+
+#[cfg(target_os = "freebsd")]
+mod wpa_ctrl;
