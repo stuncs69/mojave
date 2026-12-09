@@ -47,7 +47,7 @@ pub fn bind(path: &Path) -> io::Result<UnixListener> {
 }
 
 fn secure_runtime_dir(dir: &Path) -> io::Result<()> {
-    let meta = std::fs::metadata(dir)?;
+    let meta = std::fs::symlink_metadata(dir)?;
 
     let uid = unsafe { libc::getuid() };
     if meta.uid() != uid {

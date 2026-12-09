@@ -38,6 +38,10 @@ const DEFAULT_PATH: &str = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/l
 
 const PROFILE_SCRIPT: &str = "[ -r \"$HOME/.profile\" ] && . \"$HOME/.profile\"; exec \"$@\"";
 
+pub fn login_shell(shell: &str) -> bool {
+    shell.is_empty() || fs::read_to_string("/etc/shells").is_ok_and(|s| s.lines().any(|l| l.trim() == shell))
+}
+
 pub fn session_env(pam_env: &[String], base: &[(String, String)], greeter_env: &[String]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut put = |k: &str, v: &str| {

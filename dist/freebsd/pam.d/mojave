@@ -1,4 +1,6 @@
 auth		include		system
+account		requisite	pam_securetty.so
+account		required	pam_nologin.so
 account		include		system
 session		include		system
 password	include		system

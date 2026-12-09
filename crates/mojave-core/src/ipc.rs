@@ -132,7 +132,9 @@ pub use client::Client;
 
 #[cfg(unix)]
 mod client {
+    use std::fs;
     use std::io::{self, BufRead, BufReader, Write};
+    use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::path::Path;
     use std::time::Duration;
@@ -145,6 +147,17 @@ mod client {
         next_id: u64,
     }
 
+    fn verify_private(path: &Path) -> io::Result<()> {
+        let uid = unsafe { libc::getuid() };
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let (dir, socket) = (fs::symlink_metadata(dir)?, fs::symlink_metadata(path)?);
+        if dir.uid() != uid || dir.mode() & 0o022 != 0 || socket.uid() != uid {
+            let msg = format!("{} is not private to this user", path.display());
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied, msg));
+        }
+        Ok(())
+    }
+
     fn invalid(e: impl std::fmt::Display) -> io::Error {
         io::Error::new(io::ErrorKind::InvalidData, e.to_string())
     }
@@ -155,6 +168,7 @@ mod client {
         }
 
         pub fn connect_to(path: &Path) -> io::Result<Self> {
+            verify_private(path)?;
             let stream = UnixStream::connect(path)?;
             Ok(Self { reader: BufReader::new(stream.try_clone()?), writer: stream, next_id: 1 })
         }

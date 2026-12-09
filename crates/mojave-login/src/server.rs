@@ -126,14 +126,14 @@ async fn auth_event(attempt: &mut Option<Attempt>) -> Option<AuthEvent> {
     }
 }
 
-async fn read_conn(id: u64, mut r: OwnedReadHalf, tx: mpsc::UnboundedSender<(u64, ConnEvent)>) {
+async fn read_conn(id: u64, mut r: OwnedReadHalf, tx: mpsc::Sender<(u64, ConnEvent)>) {
     loop {
         let mut header = [0u8; 4];
         if r.read_exact(&mut header).await.is_err() {
             break;
         }
         let Ok(len) = greet::frame_len(header) else {
-            let _ = tx.send((id, ConnEvent::Invalid));
+            let _ = tx.send((id, ConnEvent::Invalid)).await;
             break;
         };
         let mut payload = vec![0u8; len];
@@ -144,11 +144,11 @@ async fn read_conn(id: u64, mut r: OwnedReadHalf, tx: mpsc::UnboundedSender<(u64
             Ok(req) => ConnEvent::Request(req),
             Err(_) => ConnEvent::Invalid,
         };
-        if tx.send((id, ev)).is_err() {
+        if tx.send((id, ev)).await.is_err() {
             return;
         }
     }
-    let _ = tx.send((id, ConnEvent::Closed));
+    let _ = tx.send((id, ConnEvent::Closed)).await;
 }
 
 async fn terminate_group(pid: u32, child: &mut Child) {
@@ -326,10 +326,10 @@ impl Daemon {
         let cfg = self.opts.config.clone();
         let mode = AuthMode::NoPassword { service: cfg.pam_service.clone(), tty: self.display() };
         let mut handle = auth::spawn(mode, user.clone(), self.opts.auth_failure_delay);
-        loop {
+        let user = loop {
             tokio::select! {
                 ev = handle.events.recv() => match ev {
-                    Some(AuthEvent::Authenticated) => break,
+                    Some(AuthEvent::Authenticated(name)) => break name,
                     Some(AuthEvent::Ask(..)) => handle.send(AuthCmd::Answer(None)),
                     Some(AuthEvent::Failed(m)) => {
                         log(format!("autologin for {user} failed: {m}"));
@@ -344,7 +344,7 @@ impl Daemon {
                 },
                 _ = wait_shutdown(&mut self.shutdown) => return,
             }
-        }
+        };
         let env = vec!["XDG_SESSION_DESKTOP=mojave".into(), "XDG_CURRENT_DESKTOP=Mojave".into()];
         self.run_session(Ready { handle, user, cmd: cfg.autologin_command, env }).await;
     }
@@ -451,7 +451,7 @@ impl Daemon {
 
     async fn serve(&mut self, listener: &UnixListener, child: &mut Child) -> Round {
         let pid = child.id();
-        let (tx, mut rx) = mpsc::unbounded_channel();
+        let (tx, mut rx) = mpsc::channel(1);
         let mut st = RoundState::default();
         loop {
             tokio::select! {
@@ -522,9 +522,10 @@ impl Daemon {
                             }
                             GreetResponse::AuthMessage { auth_message_type: kind, auth_message: text }
                         }
-                        Some(AuthEvent::Authenticated) => {
+                        Some(AuthEvent::Authenticated(user)) => {
                             if let Some(a) = &mut st.attempt {
                                 a.authenticated = true;
+                                a.user = user;
                             }
                             GreetResponse::Success
                         }

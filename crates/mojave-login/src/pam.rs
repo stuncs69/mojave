@@ -15,6 +15,7 @@ const PAM_TEXT_INFO: c_int = 4;
 const PAM_ESTABLISH_CRED: c_int = 0x1;
 const PAM_DELETE_CRED: c_int = 0x2;
 const PAM_CHANGE_EXPIRED_AUTHTOK: c_int = 0x4;
+const PAM_USER: c_int = 2;
 const PAM_TTY: c_int = 3;
 
 #[repr(C)]
@@ -53,6 +54,7 @@ unsafe extern "C" {
     fn pam_open_session(h: *mut PamHandle, flags: c_int) -> c_int;
     fn pam_close_session(h: *mut PamHandle, flags: c_int) -> c_int;
     fn pam_set_item(h: *mut PamHandle, item: c_int, value: *const c_void) -> c_int;
+    fn pam_get_item(h: *const PamHandle, item: c_int, value: *mut *const c_void) -> c_int;
     fn pam_getenvlist(h: *mut PamHandle) -> *mut *mut c_char;
     fn pam_strerror(h: *mut PamHandle, code: c_int) -> *const c_char;
 }
@@ -185,6 +187,17 @@ impl Pam {
         let tty = CString::new(tty).map_err(|e| e.to_string())?;
         let rc = unsafe { pam_set_item(self.handle, PAM_TTY, tty.as_ptr().cast()) };
         self.check(rc)
+    }
+
+    pub fn user(&mut self) -> Result<String, String> {
+        let mut item = ptr::null();
+        let rc = unsafe { pam_get_item(self.handle, PAM_USER, &mut item) };
+        self.check(rc)?;
+        if item.is_null() {
+            return Err("PAM did not report a user".into());
+        }
+        let user = unsafe { CStr::from_ptr(item.cast()) };
+        user.to_str().map(str::to_owned).map_err(|e| e.to_string())
     }
 
     pub fn open_session(&mut self) -> Result<Vec<String>, String> {

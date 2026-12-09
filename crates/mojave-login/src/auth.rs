@@ -8,11 +8,12 @@ use mojave_core::greet::AuthMessageType;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::pam::{Conversation, Pam};
+use crate::worker;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthEvent {
     Ask(AuthMessageType, String),
-    Authenticated,
+    Authenticated(String),
     Failed(String),
     Opened(Vec<String>),
     OpenFailed(String),
@@ -147,7 +148,7 @@ fn run_mock(link: &Rc<Link>, user: &str, password: &str, delay: Duration) {
         link.fail(delay, "Login incorrect".into());
         return;
     }
-    link.send(AuthEvent::Authenticated);
+    link.send(AuthEvent::Authenticated(user.to_owned()));
     if link.next() != Some(AuthCmd::Open) {
         return;
     }
@@ -169,7 +170,14 @@ fn run_pam(link: &Rc<Link>, service: &str, user: &str, tty: &str, authenticate: 
     if let Err(e) = pam.account() {
         return link.fail(delay, e);
     }
-    link.send(AuthEvent::Authenticated);
+    let user = match pam.user() {
+        Ok(user) => user,
+        Err(e) => return link.fail(delay, e),
+    };
+    if !worker::account(&user).is_ok_and(|a| worker::login_shell(&a.shell)) {
+        return link.fail(delay, "This account is currently not available.".into());
+    }
+    link.send(AuthEvent::Authenticated(user));
     if link.next() != Some(AuthCmd::Open) {
         return;
     }
@@ -194,7 +202,7 @@ mod tests {
         let mut h = spawn(AuthMode::Mock { password: "mojave".into() }, user(), Duration::ZERO);
         assert_eq!(h.events.blocking_recv(), Some(AuthEvent::Ask(AuthMessageType::Secret, "Password:".into())));
         h.send(AuthCmd::Answer(Some("mojave".into())));
-        assert_eq!(h.events.blocking_recv(), Some(AuthEvent::Authenticated));
+        assert_eq!(h.events.blocking_recv(), Some(AuthEvent::Authenticated(user())));
         h.send(AuthCmd::Open);
         assert_eq!(h.events.blocking_recv(), Some(AuthEvent::Opened(Vec::new())));
         h.send(AuthCmd::Close);
