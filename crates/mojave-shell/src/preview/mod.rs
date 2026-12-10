@@ -31,8 +31,44 @@ pub struct Options {
     pub greeter: bool,
     pub speed: Option<f64>,
     pub at: Option<f64>,
+    pub open: Vec<Surface>,
     pub screenshot: Option<String>,
     pub delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Surface {
+    App(AppKind),
+    Launcher,
+    Control,
+    Notifications,
+    Shortcuts,
+    Switcher,
+    Notification,
+    Osd,
+}
+
+pub fn parse_open(list: &str) -> Result<Vec<Surface>, String> {
+    list.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            Ok(match s {
+                "settings" => Surface::App(AppKind::Settings),
+                "files" => Surface::App(AppKind::Files),
+                "monitor" => Surface::App(AppKind::Monitor),
+                "console" => Surface::App(AppKind::Console),
+                "launcher" => Surface::Launcher,
+                "control" => Surface::Control,
+                "notifications" => Surface::Notifications,
+                "shortcuts" => Surface::Shortcuts,
+                "switcher" => Surface::Switcher,
+                "notification" => Surface::Notification,
+                "osd" => Surface::Osd,
+                other => return Err(format!("--open: unknown surface `{other}`")),
+            })
+        })
+        .collect()
 }
 
 pub fn run(opts: Options) -> glib::ExitCode {
@@ -94,6 +130,14 @@ impl Host for PreviewHost {
             Action::Notifications => {
                 self.set_launcher(false);
                 self.bar.toggle_history();
+            }
+            Action::Shortcuts => {
+                self.set_launcher(false);
+                self.bar.toggle_shortcuts();
+            }
+            Action::SwitchWindow => {
+                self.set_launcher(false);
+                self.bar.toggle_switcher();
             }
             Action::Terminal => self.open(AppKind::Console),
             Action::Settings => self.open(AppKind::Settings),
@@ -190,12 +234,16 @@ fn open_app(ctx: &Ctx, wm: &Wm, kind: AppKind) {
     wm.open(kind, widget, t);
 }
 
-fn shortcuts(ctx: &Ctx, bindings: &[Keybinding]) -> gtk::ShortcutController {
-    let ctrl = gtk::ShortcutController::new();
-
-    ctrl.set_propagation_phase(gtk::PropagationPhase::Bubble);
+fn shortcuts(ctx: &Ctx, bindings: &[Keybinding]) -> [gtk::ShortcutController; 2] {
+    let [bubble, capture] = [gtk::PropagationPhase::Bubble, gtk::PropagationPhase::Capture].map(|phase| {
+        let ctrl = gtk::ShortcutController::new();
+        ctrl.set_propagation_phase(phase);
+        ctrl
+    });
     for kb in bindings {
-        let Some(trigger) = keys::accel_for(&kb.chord).and_then(|a| gtk::ShortcutTrigger::parse_string(&a)) else {
+        let Some((accel, trigger)) =
+            keys::accel_for(&kb.chord, true).and_then(|a| gtk::ShortcutTrigger::parse_string(&a).map(|t| (a, t)))
+        else {
             eprintln!("mojave-shell: keybinding `{}` has no preview equivalent", kb.chord);
             continue;
         };
@@ -205,9 +253,10 @@ fn shortcuts(ctx: &Ctx, bindings: &[Keybinding]) -> gtk::ShortcutController {
             c.perform(action.clone());
             glib::Propagation::Stop
         });
+        let ctrl = if accel.ends_with("Tab") { &capture } else { &bubble };
         ctrl.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(cb)));
     }
-    ctrl
+    [bubble, capture]
 }
 
 fn build(app: &gtk::Application, opts: &Options) {
@@ -222,11 +271,14 @@ fn build(app: &gtk::Application, opts: &Options) {
         ctx.clock.set_scale(s);
     }
 
+    let (width, height) = gtk::gdk::Display::default()
+        .and_then(|d| d.monitors().item(0).and_downcast::<gtk::gdk::Monitor>())
+        .map_or((1440, 900), |m| (m.geometry().width().min(1440), m.geometry().height().min(900)));
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title("Mojave Adaptive — Preview")
-        .default_width(1440)
-        .default_height(900)
+        .default_width(width)
+        .default_height(height)
         .css_classes(["mojave"])
         .build();
 
@@ -235,8 +287,9 @@ fn build(app: &gtk::Application, opts: &Options) {
 
     let control = mojave_control::build(&ctx);
     let history = mojave_notify::history(&ctx);
-    let bar = Bar::new(&ctx, &control, &history);
     let wm = Wm::new(&ctx);
+    let w = wm.clone();
+    let bar = Bar::new(&ctx, &control, &history, Rc::new(move |id| w.focus(id)));
     let column = vbox(0);
     column.append(&bar.widget);
     column.append(wm.widget());
@@ -265,8 +318,19 @@ fn build(app: &gtk::Application, opts: &Options) {
     let popups = mojave_notify::popups(&ctx);
     popups.set_halign(gtk::Align::End);
     popups.set_valign(gtk::Align::Start);
-    popups.set_margin_top(ctx.config.get().bar.height as i32 + 8);
-    popups.set_margin_end(8);
+    let place_popups = {
+        let (c, p) = (ctx.clone(), popups.downgrade());
+        move || {
+            let Some(p) = p.upgrade() else { return };
+            let inset = c.theme.style().metrics().bar_inset as i32;
+            p.set_margin_top(c.config.get().bar.height as i32 + inset + 8);
+            p.set_margin_end(8 + inset);
+        }
+    };
+    place_popups();
+    let pp = place_popups.clone();
+    ctx.config.connect_changed(move |_| pp());
+    ctx.theme.connect_style(move |_| place_popups());
     overlay.add_overlay(&popups);
 
     let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
@@ -304,7 +368,7 @@ fn build(app: &gtk::Application, opts: &Options) {
         launcher_layer: launcher_layer.clone(),
         greeter,
         greeter_layer: greeter_layer.clone(),
-        osd: mojave_notify::indicator(&bar.widget),
+        osd: mojave_notify::indicator(&ctx, &bar.widget),
     });
     ctx.set_host(host.clone());
     let layer = greeter_layer.clone();
@@ -324,13 +388,15 @@ fn build(app: &gtk::Application, opts: &Options) {
     let w = wm.clone();
     let sync = move || {
         b.set_workspaces(&w.workspaces());
-        b.set_title(&w.focused_title().unwrap_or_default());
+        b.set_windows(w.windows());
     };
     sync();
     wm.connect_changed(sync);
 
     let current = Rc::new(RefCell::new(shortcuts(&ctx, &ctx.config.get().keybindings.0)));
-    window.add_controller(current.borrow().clone());
+    for ctrl in current.borrow().iter() {
+        window.add_controller(ctrl.clone());
+    }
     let (c, win) = (ctx.clone(), window.downgrade());
     let last = RefCell::new(ctx.config.get().keybindings.clone());
     ctx.config.connect_changed(move |cfg| {
@@ -339,9 +405,13 @@ fn build(app: &gtk::Application, opts: &Options) {
         }
         *last.borrow_mut() = cfg.keybindings.clone();
         if let Some(win) = win.upgrade() {
-            win.remove_controller(&*current.borrow());
+            for ctrl in current.borrow().iter() {
+                win.remove_controller(ctrl);
+            }
             let next = shortcuts(&c, &cfg.keybindings.0);
-            win.add_controller(next.clone());
+            for ctrl in &next {
+                win.add_controller(ctrl.clone());
+            }
             *current.borrow_mut() = next;
         }
     });
@@ -353,7 +423,7 @@ fn build(app: &gtk::Application, opts: &Options) {
     open_app(&ctx, &wm, AppKind::Settings);
     wm.switch(0);
 
-    daemon::bridge(&ctx);
+    daemon::bridge(&ctx, true);
     watch_battery(&ctx);
 
     let c = ctx.clone();
@@ -376,13 +446,16 @@ fn build(app: &gtk::Application, opts: &Options) {
     });
 
     window.present();
+    open_surfaces(&host, &opts.open);
 
     if let Some(path) = opts.screenshot.clone() {
-        let (win, b, app) = (window.clone(), bar.clone(), app.clone());
+        let (win, b, app, osd) = (window.clone(), bar.clone(), app.clone(), host.osd.clone());
         let attempts = Cell::new(0);
         glib::timeout_add_local_once(Duration::from_millis(opts.delay_ms), move || {
             glib::timeout_add_local(Duration::from_millis(250), move || {
-                match capture::save_png(win.upcast_ref(), &b.popovers(), &path) {
+                let mut popovers = b.popovers();
+                popovers.push(osd.popover().clone());
+                match capture::save_png(win.upcast_ref(), &popovers, &path) {
                     Ok(()) => println!("mojave-shell: wrote {path}"),
                     Err(_) if attempts.replace(attempts.get() + 1) < 20 => return glib::ControlFlow::Continue,
                     Err(e) => eprintln!("mojave-shell: screenshot failed: {e}"),
@@ -392,6 +465,36 @@ fn build(app: &gtk::Application, opts: &Options) {
             });
         });
     }
+}
+
+fn open_surfaces(host: &Rc<PreviewHost>, surfaces: &[Surface]) {
+    if surfaces.is_empty() {
+        return;
+    }
+    let (host, surfaces) = (host.clone(), surfaces.to_vec());
+    glib::timeout_add_local_once(Duration::from_millis(600), move || {
+        for s in surfaces {
+            match s {
+                Surface::App(kind) => host.open(kind),
+                Surface::Launcher => host.set_launcher(true),
+                Surface::Control => host.perform(&Action::ControlCenter),
+                Surface::Notifications => host.perform(&Action::Notifications),
+                Surface::Shortcuts => host.perform(&Action::Shortcuts),
+                Surface::Switcher => host.perform(&Action::SwitchWindow),
+                Surface::Notification => {
+                    host.ctx.notifier.notify(NewNotification {
+                        app: "Power".into(),
+                        summary: "Battery low".into(),
+                        body: "15% remaining, about 42 min left".into(),
+                        icon: Some("battery-low".into()),
+                        actions: vec![("suspend".into(), "Suspend now".into()), ("dismiss".into(), "Dismiss".into())],
+                        ..Default::default()
+                    });
+                }
+                Surface::Osd => host.osd.show(&Osd { kind: OsdKind::Volume, level: 0.64, muted: false }),
+            }
+        }
+    });
 }
 
 fn watch_battery(ctx: &Ctx) {

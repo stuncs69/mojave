@@ -8,9 +8,66 @@ follows the time of day through four phases: dawn, daylight, dusk and night.
 Building
 --------
 
-Requires Rust 1.85 or newer and GTK 4.14 or newer:
+Requires Rust 1.85 or newer and GTK 4.14 or newer. On FreeBSD:
 
+    pkg install rust pkgconf gtk4
     cargo build --release
+
+The daemon's D-Bus services (tray, notifications from other apps, idle
+inhibit) are on by default; `--no-default-features` on mojaved drops them.
+
+Installing on FreeBSD
+---------------------
+
+From the repository root, as root:
+
+    sh dist/freebsd/install.sh -u USER
+
+USER is the person who will use the desktop. The script can be run again
+at any time; each step checks first and prints what it changed. Options:
+-P skips 'pkg install', and a last argument names the build directory
+(default target/release).
+
+It installs:
+
+  - packages: doas dbus gtk4 bspwm sxhkd picom xorg-minimal
+    xf86-video-scfb xrandr xinput setxkbmap libXScrnSaver xdg-utils
+    shared-mime-info xterm maim xclip xwallpaper slock fusefs-exfat
+    fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
+    hicolor-icon-theme
+  - the Mojave binaries, mojave-session and mojave-supervise in
+    /usr/local/bin, mojave-login in /usr/local/sbin, its rc.d script,
+    the pam.d files mojave and mojave-unlock, the Files desktop entry
+    (so xdg-open opens folders in Mojave Files), and
+    /usr/local/etc/mojave/login.toml (kept if present)
+
+and sets up:
+
+  - doas: password-less rules for group wheel, limited to the exact
+    commands Mojave runs (zzz, shutdown -r/-p now, sysrc powerd_flags=...,
+    service powerd restart, service netif start/stop wlan0-3,
+    sysctl hw.snd.default_unit=0-15, automount -u). They sit between
+    '# BEGIN mojave' and '# END mojave' at the end of
+    /usr/local/etc/doas.conf; the rest of the file is kept, and the new
+    file is checked with 'doas -C' before it replaces the old one.
+  - /etc/wpa_supplicant.conf: a control socket in /var/run/wpa_supplicant
+    for group wheel, and update_config=1, each only if missing
+  - /etc/sysctl.conf: hw.acpi.lid_switch_state=S3 when the machine
+    supports S3 and the file doesn't set it already
+  - rc.conf: mojave_login, dbus, powerd and autofs enabled; fusefs in
+    kld_list
+  - autofs: USB media under /media, through /etc/autofs/special_media_mojave,
+    which makes FAT and exFAT sticks writable for group operator
+  - USER joins wheel (doas rules, Wi-Fi; wheel members can also su to
+    root), video (/dev/backlight and /dev/dri are root:video 0660, so no
+    devfs rules are needed) and operator (USB media)
+
+Graphics drivers depend on the hardware and aren't installed: for Intel or
+AMD GPUs, 'pkg install drm-kmod' and add i915kms or amdgpu to kld_list.
+Then start the login screen with 'service mojave_login start', log in, and
+run 'mojavectl doctor' in a terminal: it checks every item above and
+prints a fix for each problem. dist/freebsd/TESTING.md is the checklist
+for a new machine.
 
 Running
 -------
@@ -20,18 +77,52 @@ with GTK:
 
     cargo run -p mojave-shell -- --preview
 
-On a real session, generate the X11 configuration and start bspwm:
+On a real session, start mojave-session (installed from dist/ to
+/usr/local/bin); mojave-login does this for you. It generates the X11
+configuration, exports MOJAVE_SESSION_ID and starts bspwm under a D-Bus
+session bus. By hand:
 
     mojavectl generate bspwm --write
     mojavectl generate sxhkd --write
     mojavectl generate picom --write
-    exec bspwm -c ~/.config/mojave/bspwmrc
+    export MOJAVE_SESSION_ID="$(date +%s).$$"
+    exec dbus-launch --exit-with-session bspwm -c ~/.config/mojave/bspwmrc
+
+The generated bspwmrc runs mojaved and mojave-shell under
+mojave-supervise, which restarts them when they crash. After five crashes
+in a row, each within ten seconds of starting, it gives up, says so in
+~/.local/state/mojave/session.log and, when mojaved is still running, in a
+notification; 'bspc wm -r' starts it again. bspwmrc runs again on every
+'bspc wm -r', and a per-user lock keeps that from starting second copies.
+
+mojaved starts the XDG autostart entries (~/.config/autostart,
+/etc/xdg/autostart, /usr/local/etc/xdg/autostart) once per
+MOJAVE_SESSION_ID, so restarting mojaved doesn't start them again.
+
+Interface styles
+----------------
+
+Four styles change the look and feel: shape, density, depth, type and motion.
+Colors always follow the phase.
+
+    modern   flat and compact, with hairline borders (the default)
+    classic  raised buttons and sunken fields; no animations
+    soft     rounded and roomy, with a floating bar; for touchpads and HiDPI
+    console  monospace text, dense rows and keyboard hints; no icons
+
+Pick one in Settings › Appearance, or run
+
+    mojavectl config set appearance.style soft
+
+The change applies right away. Choosing a style in Settings also sets the bar
+height, window gap, border width and corner radius to the style's values;
+you can still adjust those afterwards.
 
 Components
 ----------
 
     mojaved          daemon: IPC, phases, notifications, configuration
-    mojavectl        command-line interface
+    mojavectl        command-line interface ('mojavectl doctor' checks the setup)
     mojave-shell     statusbar and desktop preview
     mojave-launcher  application launcher
     mojave-settings  configuration
@@ -39,5 +130,14 @@ Components
     mojave-notify    notifications
     mojave-files     file manager
     mojave-monitor   system monitor
+    mojave-lock      lock screen
+    mojave-greet     login screen, run by mojave-login
+    mojave-login     login daemon (rc.d service mojave_login)
+    mojave-supervise restarts session components that crash
 
 See 'mojave-shell --help' and 'mojavectl --help' for usage.
+
+License
+-------
+
+BSD 2-Clause; see LICENSE.

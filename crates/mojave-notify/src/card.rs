@@ -1,8 +1,9 @@
 use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 use mojave_core::notify::{Notification, Urgency, relative_age};
 use mojave_platform::clock::unix_now;
-use mojave_ui::widgets::{hbox, label, spacer, vbox};
+use mojave_ui::widgets::{button as text_button, follow_style, hbox, label, spacer, vbox};
 use mojave_ui::{Ctx, Icon, IconView};
 
 pub(crate) struct Card {
@@ -15,7 +16,7 @@ pub fn card(ctx: &Ctx, n: &Notification, compact: bool) -> gtk::Widget {
 }
 
 pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
-    crate::install_css();
+    crate::install_css(ctx);
     let root = hbox(10);
     root.add_css_class("mj-notification");
     if compact {
@@ -31,10 +32,12 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
     root.append(&glyph);
 
     let text = vbox(2);
+    text.add_css_class("mj-notify-text");
     text.set_hexpand(true);
     root.append(&text);
 
     let head = hbox(6);
+    head.add_css_class("mj-notify-head");
     let app = label(if n.app.is_empty() { "unknown app" } else { &n.app }, &["mj-caption"]);
     app.set_ellipsize(EllipsizeMode::End);
     app.set_max_width_chars(24);
@@ -42,8 +45,13 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
     head.append(&spacer());
     let age = label(&relative_age(n.timestamp, unix_now()), &["mj-caption", "mj-num"]);
     head.append(&age);
+    let close_icon = IconView::new(Icon::Close, 10).widget;
+    let close_text = label("x", &[]);
+    let close_content = hbox(0);
+    close_content.append(&close_icon);
+    close_content.append(&close_text);
     let close = gtk::Button::builder()
-        .child(&IconView::new(Icon::Close, 10).widget)
+        .child(&close_content)
         .css_classes(["mj-icon-button", "flat", "mj-notify-close"])
         .tooltip_text("Remove from history")
         .valign(gtk::Align::Center)
@@ -69,18 +77,94 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
         root.add_controller(click);
     }
     let actions: Vec<_> = n.actions.iter().filter(|(key, _)| key != "default").collect();
-    if !compact && !actions.is_empty() {
+    let row = (!compact && !actions.is_empty()).then(|| {
         let row = hbox(4);
         row.add_css_class("mj-notify-actions");
         for (key, name) in actions {
-            let b = gtk::Button::with_label(name);
+            let b = text_button(None, name);
             let (c, key) = (ctx.clone(), key.clone());
             b.connect_clicked(move |_| c.notifier.invoke(id, &key));
             row.append(&b);
         }
         text.append(&row);
-    }
+        row
+    });
+
+    let parts = Parts {
+        glyph: glyph.downgrade(),
+        head: head.downgrade(),
+        text: text.downgrade(),
+        close_icon: close_icon.downgrade(),
+        close_text: close_text.downgrade(),
+        actions: row.map(|r| r.downgrade()),
+    };
+    follow_style(&root, move |root, style| parts.restyle(root, style, compact));
     Card { root, age }
+}
+
+struct Parts {
+    glyph: gtk::glib::WeakRef<gtk::DrawingArea>,
+    head: gtk::glib::WeakRef<gtk::Box>,
+    text: gtk::glib::WeakRef<gtk::Box>,
+    close_icon: gtk::glib::WeakRef<gtk::DrawingArea>,
+    close_text: gtk::glib::WeakRef<gtk::Label>,
+    actions: Option<gtk::glib::WeakRef<gtk::Box>>,
+}
+
+impl Parts {
+    fn restyle(&self, root: &gtk::Box, style: UiStyle, compact: bool) {
+        let (Some(glyph), Some(head), Some(text), Some(close_icon), Some(close_text)) = (
+            self.glyph.upgrade(),
+            self.head.upgrade(),
+            self.text.upgrade(),
+            self.close_icon.upgrade(),
+            self.close_text.upgrade(),
+        ) else {
+            return;
+        };
+        let console = style == UiStyle::Console;
+        glyph.set_visible(!console);
+        close_icon.set_visible(!console);
+        close_text.set_visible(console);
+
+        let strip = !compact && matches!(style, UiStyle::Classic | UiStyle::Console);
+        if strip {
+            root.set_orientation(gtk::Orientation::Vertical);
+            root.set_spacing(0);
+            move_to(&glyph, &head);
+            move_to(&head, root);
+            root.add_css_class("strip");
+        } else {
+            root.set_orientation(gtk::Orientation::Horizontal);
+            root.set_spacing(10);
+            move_to(&head, &text);
+            move_to(&glyph, root);
+            root.remove_css_class("strip");
+        }
+
+        if let Some(row) = self.actions.as_ref().and_then(|r| r.upgrade()) {
+            let soft = style == UiStyle::Soft;
+            row.set_homogeneous(soft);
+            let mut child = row.first_child();
+            while let Some(c) = child {
+                c.set_hexpand(soft);
+                child = c.next_sibling();
+            }
+        }
+    }
+}
+
+fn move_to(w: &impl IsA<gtk::Widget>, to: &gtk::Box) {
+    let w = w.upcast_ref::<gtk::Widget>();
+    if let Some(p) = w.parent() {
+        if p == *to.upcast_ref::<gtk::Widget>() && to.first_child().as_ref() == Some(w) {
+            return;
+        }
+        if let Some(b) = p.downcast_ref::<gtk::Box>() {
+            b.remove(w);
+        }
+    }
+    to.prepend(w);
 }
 
 fn wrapped(text: &str, class: &str, lines: i32) -> gtk::Label {

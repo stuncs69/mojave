@@ -5,13 +5,11 @@ use gtk::gdk;
 use gtk::glib;
 use gtk::prelude::*;
 use mojave_core::config::{Keybinding, Keybindings};
+use mojave_ui::shortcuts::{self, MODIFIERS};
 use mojave_ui::widgets;
 use mojave_ui::{Ctx, Icon};
 
 use crate::form;
-
-const MODIFIERS: [&str; 12] =
-    ["super", "alt", "ctrl", "shift", "hyper", "meta", "mod1", "mod2", "mod3", "mod4", "mod5", "mode_switch"];
 
 pub fn normalize_chord(text: &str) -> Result<String, String> {
     let parts: Vec<&str> = text.split('+').map(str::trim).collect();
@@ -35,8 +33,8 @@ pub fn normalize_chord(text: &str) -> Result<String, String> {
 
 fn keycaps(chord: &str) -> gtk::Box {
     let b = widgets::hbox(3);
-    for part in chord.split('+').map(str::trim) {
-        b.append(&widgets::kbd(part));
+    for cap in shortcuts::keycaps(chord) {
+        b.append(&widgets::kbd(&cap));
     }
     b
 }

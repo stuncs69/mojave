@@ -3,13 +3,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use mojave_core::config::{PowerProfile, ScreenshotMode};
+use mojave_core::config::{Displays, PowerProfile, ScreenshotMode};
 use mojave_core::system::{
-    AppEntry, AudioState, BatteryInfo, HostInfo, NetworkState, ProcessInfo, SystemSample, WifiNetwork, WorkspaceInfo,
+    AppEntry, AudioOutput, AudioState, BatteryInfo, HostInfo, NetworkState, OutputInfo, PointerDevice, ProcessInfo,
+    SystemSample, WifiNetwork, WindowInfo, WorkspaceInfo,
 };
 use mojave_core::time::LocalTime;
 
 pub mod clock;
+pub mod layout;
 pub mod mock;
 
 #[derive(Debug)]
@@ -88,6 +90,14 @@ pub trait Audio: Send + Sync {
     fn state(&self) -> AudioState;
     fn set_volume(&self, volume: f32) -> Result<()>;
     fn set_muted(&self, muted: bool) -> Result<()>;
+
+    fn outputs(&self) -> Result<Vec<AudioOutput>> {
+        Err(PlatformError::Unsupported("choosing the audio output"))
+    }
+
+    fn set_output(&self, _id: &str) -> Result<()> {
+        Err(PlatformError::Unsupported("choosing the audio output"))
+    }
 }
 
 pub trait Display: Send + Sync {
@@ -103,6 +113,24 @@ pub trait Display: Send + Sync {
     fn idle_time(&self) -> Option<Duration> {
         None
     }
+
+    fn outputs(&self, _probe: bool) -> Result<Vec<OutputInfo>> {
+        Err(PlatformError::Unsupported("display configuration"))
+    }
+
+    fn apply_outputs(&self, _config: &Displays) -> Result<()> {
+        Err(PlatformError::Unsupported("display configuration"))
+    }
+}
+
+pub trait Input: Send + Sync {
+    fn pointers(&self) -> Result<Vec<PointerDevice>> {
+        Err(PlatformError::Unsupported("pointer settings"))
+    }
+
+    fn apply(&self, _config: &mojave_core::config::Input) -> Result<()> {
+        Err(PlatformError::Unsupported("pointer settings"))
+    }
 }
 
 pub trait Network: Send + Sync {
@@ -110,15 +138,38 @@ pub trait Network: Send + Sync {
     fn scan(&self) -> Vec<WifiNetwork>;
     fn set_wifi_enabled(&self, enabled: bool) -> Result<()>;
     fn connect(&self, ssid: &str, passphrase: Option<&str>) -> Result<()>;
+    fn forget(&self, ssid: &str) -> Result<()>;
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum WmEvent {
+    Workspaces(Vec<WorkspaceInfo>),
+    Windows,
 }
 
 pub trait WindowManager: Send + Sync {
     fn workspaces(&self) -> Result<Vec<WorkspaceInfo>>;
     fn focus_workspace(&self, index: u32) -> Result<()>;
 
-    fn watch(&self, on_change: &mut dyn FnMut(Vec<WorkspaceInfo>)) -> Result<()>;
+    fn watch(&self, on_change: &mut dyn FnMut(WmEvent)) -> Result<()>;
+
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        Err(PlatformError::Unsupported("window list"))
+    }
+
+    fn focus_window(&self, _id: u64) -> Result<()> {
+        Err(PlatformError::Unsupported("window list"))
+    }
+
+    fn reserve_top(&self, _monitor: &str, _height: u32) -> Result<()> {
+        Err(PlatformError::Unsupported("bar placement"))
+    }
 
     fn set_border_colors(&self, normal: &str, focused: &str) -> Result<()>;
+
+    fn arrange_monitors(&self, _monitors: &[String], _workspaces: u32) -> Result<()> {
+        Err(PlatformError::Unsupported("monitor arrangement"))
+    }
 }
 
 pub trait Apps: Send + Sync {
@@ -126,6 +177,30 @@ pub trait Apps: Send + Sync {
     fn launch(&self, app: &AppEntry) -> Result<()>;
 
     fn open(&self, target: &Path) -> Result<()>;
+}
+
+pub trait Media: Send + Sync {
+    fn volumes(&self) -> Result<Vec<media::Volume>> {
+        Ok(Vec::new())
+    }
+
+    fn eject(&self, _volume: &media::Volume) -> Result<()> {
+        Err(PlatformError::Unsupported("ejecting media"))
+    }
+}
+
+pub trait DefaultApps: Send + Sync {
+    fn handlers(&self) -> Vec<AppEntry> {
+        Vec::new()
+    }
+
+    fn defaults(&self) -> Result<mime_apps::Defaults> {
+        Err(PlatformError::Unsupported("default apps"))
+    }
+
+    fn set_defaults(&self, _changes: &[(&str, Option<&str>)]) -> Result<()> {
+        Err(PlatformError::Unsupported("default apps"))
+    }
 }
 
 #[derive(Clone)]
@@ -138,6 +213,9 @@ pub struct Platform {
     pub network: Arc<dyn Network>,
     pub wm: Arc<dyn WindowManager>,
     pub apps: Arc<dyn Apps>,
+    pub input: Arc<dyn Input>,
+    pub media: Arc<dyn Media>,
+    pub default_apps: Arc<dyn DefaultApps>,
 }
 
 impl Platform {
@@ -175,9 +253,14 @@ pub mod freebsd;
 pub mod bspwm;
 
 pub mod desktop_entry;
+pub mod media;
+pub mod mime_apps;
 
 #[cfg(unix)]
 mod cmd;
+
+#[cfg(unix)]
+pub mod screenlock;
 
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 mod sysctl;
@@ -194,5 +277,15 @@ mod freebsd_parse;
 #[cfg(target_os = "freebsd")]
 mod x11;
 
+#[cfg(any(target_os = "freebsd", test))]
+#[cfg_attr(not(target_os = "freebsd"), allow(dead_code))]
+mod xtitle;
+
 #[cfg(target_os = "freebsd")]
 mod wpa_ctrl;
+
+#[cfg(any(target_os = "freebsd", test))]
+mod xrandr;
+
+#[cfg(any(target_os = "freebsd", test))]
+mod xinput;

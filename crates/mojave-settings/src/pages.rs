@@ -39,12 +39,13 @@ pub fn tiling(ctx: &Ctx) -> gtk::Widget {
             ),
             row(
                 "Gapless monocle",
-                &form::switch(ctx, |c| c.tiling.gapless_monocle, |c, v| c.tiling.gapless_monocle = v),
+                &form::switch(ctx, |c| c.tiling.gapless_monocle, |c, v| c.tiling.gapless_monocle = v).widget,
                 "Hide gaps and borders when a workspace holds a single window.",
             ),
             row(
                 "Focus follows pointer",
-                &form::switch(ctx, |c| c.tiling.focus_follows_pointer, |c, v| c.tiling.focus_follows_pointer = v),
+                &form::switch(ctx, |c| c.tiling.focus_follows_pointer, |c, v| c.tiling.focus_follows_pointer = v)
+                    .widget,
                 "",
             ),
         ],
@@ -91,8 +92,8 @@ pub fn statusbar(ctx: &Ctx) -> gtk::Widget {
                 &form::spin(ctx, (18.0, 40.0, 1.0), 0, |c| u(c.bar.height), |c, v| c.bar.height = to_u32(v)),
                 "Pixels; bspwm reserves this much at the top of the screen.",
             ),
-            row("Show seconds", &form::switch(ctx, |c| c.bar.show_seconds, |c, v| c.bar.show_seconds = v), ""),
-            row("Show date", &form::switch(ctx, |c| c.bar.show_date, |c, v| c.bar.show_date = v), ""),
+            row("Show seconds", &form::switch(ctx, |c| c.bar.show_seconds, |c, v| c.bar.show_seconds = v).widget, ""),
+            row("Show date", &form::switch(ctx, |c| c.bar.show_date, |c, v| c.bar.show_date = v).widget, ""),
         ],
     );
     sw.upcast()
@@ -103,8 +104,8 @@ pub fn notifications(ctx: &Ctx) -> gtk::Widget {
     let dnd = form::switch(ctx, |c| c.notifications.do_not_disturb, |c, v| c.notifications.do_not_disturb = v);
 
     let c = ctx.clone();
-    dnd.connect_active_notify(move |s| c.notifier.set_dnd(s.is_active()));
-    let (config, weak) = (ctx.config.clone(), dnd.downgrade());
+    dnd.switch.connect_active_notify(move |s| c.notifier.set_dnd(s.is_active()));
+    let (config, weak) = (ctx.config.clone(), dnd.switch.downgrade());
     ctx.notifier.connect(move |e| {
         if let (Event::DoNotDisturb { enabled }, Some(_)) = (e, weak.upgrade()) {
             let enabled = *enabled;
@@ -115,7 +116,7 @@ pub fn notifications(ctx: &Ctx) -> gtk::Widget {
         &col,
         "Popups",
         &[
-            row("Do not disturb", &dnd, "Popups are held back; notifications still collect in the history."),
+            row("Do not disturb", &dnd.widget, "Popups are held back; notifications still collect in the history."),
             row(
                 "Timeout",
                 &form::spin(
@@ -204,7 +205,7 @@ pub fn power(ctx: &Ctx) -> gtk::Widget {
                     |c| u(c.power.idle_lock_minutes),
                     |c, v| c.power.idle_lock_minutes = to_u32(v),
                 ),
-                "Minutes without input before the screen locks; 0 never locks.",
+                "Minutes without input before the screen locks; 0 turns it off, but idle suspend still locks first.",
             ),
             row(
                 "Idle suspend",
@@ -215,7 +216,7 @@ pub fn power(ctx: &Ctx) -> gtk::Widget {
                     |c| u(c.power.idle_suspend_minutes),
                     |c, v| c.power.idle_suspend_minutes = to_u32(v),
                 ),
-                "Minutes idle on battery before suspending; 0 never suspends.",
+                "Minutes without input before the screen locks and the computer suspends; 0 never suspends.",
             ),
             row(
                 "Low battery warning",

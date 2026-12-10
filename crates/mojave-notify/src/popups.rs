@@ -6,6 +6,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use mojave_core::ipc::Event;
 use mojave_core::notify::{Notification, Urgency};
+use mojave_platform::screenlock;
 use mojave_ui::Ctx;
 
 use crate::{Ages, card};
@@ -20,7 +21,7 @@ pub fn popups(ctx: &Ctx) -> gtk::Widget {
 }
 
 pub(crate) fn observed(ctx: &Ctx, changed: impl Fn(usize) + 'static) -> gtk::Widget {
-    crate::install_css();
+    crate::install_css(ctx);
     let stack = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
@@ -41,7 +42,7 @@ pub(crate) fn observed(ctx: &Ctx, changed: impl Fn(usize) + 'static) -> gtk::Wid
     ctx.notifier.connect(move |e| {
         let Some(s) = weak.upgrade() else { return };
         match e {
-            Event::Notification { notification, popup } => s.show(notification, *popup),
+            Event::Notification { notification, popup } => s.show(notification, *popup && !screenlock::active()),
             Event::NotificationClosed { id } => s.hide(*id, gtk::RevealerTransitionType::SlideUp),
             Event::NotificationsCleared => {
                 let ids: Vec<u32> = s.items.borrow().iter().map(|p| p.id).collect();
@@ -89,7 +90,7 @@ impl State {
         let (card, countdown) = self.card(n);
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(TRANSITION_MS)
+            .transition_duration(crate::transition_ms(&self.ctx, TRANSITION_MS))
             .child(&card)
             .build();
         let weak_state = Rc::downgrade(self);

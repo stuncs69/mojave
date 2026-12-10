@@ -4,6 +4,7 @@ pub mod daemon;
 pub mod feed;
 pub mod format;
 pub mod icons;
+pub mod shortcuts;
 pub mod standalone;
 pub mod theme;
 pub mod wallpaper;

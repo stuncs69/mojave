@@ -31,8 +31,18 @@ pub struct Account {
     pub shell: String,
 }
 
-const PROTECTED: [&str; 9] =
-    ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "MAIL"];
+const PROTECTED: [&str; 10] = [
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PATH",
+    "DISPLAY",
+    "XAUTHORITY",
+    "XDG_RUNTIME_DIR",
+    "MAIL",
+    mojave_core::unlock::SOCKET_ENV,
+];
 
 const DEFAULT_PATH: &str = "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin";
 

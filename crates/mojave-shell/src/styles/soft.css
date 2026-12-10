@@ -1,0 +1,74 @@
+window.mojave.mj-bar-window.composited { background-color: transparent; }
+
+.mj-statusbar {
+  padding: 0 8px;
+  border: none;
+  border-radius: 14px;
+  background-color: @mj_surface;
+  box-shadow: 0 4px 12px -8px alpha(black, 0.55), 0 1px 2px alpha(black, 0.08);
+}
+window.mojave .mj-statusbar button.mj-bar-item,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button {
+  min-height: 30px;
+  min-width: 16px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 999px;
+  background-color: transparent;
+  color: @mj_fg_muted;
+  transition: background-color 180ms ease-out, color 180ms ease-out;
+}
+window.mojave .mj-statusbar button.mj-bar-item:hover,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:hover { background-color: @mj_hover; }
+window.mojave .mj-statusbar button.mj-bar-mark { padding: 0 9px; color: @mj_fg; }
+
+.mj-statusbar .mj-ws-well { padding: 0 4px; }
+window.mojave .mj-statusbar button.mj-ws {
+  min-width: 8px;
+  min-height: 8px;
+  margin: 0 3px;
+  padding: 0;
+  border-radius: 999px;
+  background-color: @mj_border_strong;
+  transition: min-width 180ms ease-out, background-color 180ms ease-out;
+}
+window.mojave .mj-statusbar button.mj-ws.occupied { background-color: @mj_fg_muted; }
+window.mojave .mj-statusbar button.mj-ws:hover { background-color: @mj_fg_dim; }
+window.mojave .mj-statusbar button.mj-ws.focused,
+window.mojave .mj-statusbar button.mj-ws.focused:hover {
+  min-width: 24px;
+  background-color: @mj_accent;
+}
+window.mojave .mj-statusbar button.mj-ws.urgent { box-shadow: 0 0 0 2px @mj_accent_soft; }
+
+window.mojave .mj-statusbar button.mj-win.focused,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:checked {
+  background-color: @mj_sunken;
+  color: @mj_fg;
+  box-shadow: none;
+}
+window.mojave .mj-statusbar menubutton.mj-bar-item > button { color: @mj_fg; }
+window.mojave .mj-statusbar menubutton.mj-bar-clock > button { font-weight: 500; }
+.mj-statusbar menubutton.mj-bar-clock > button .mj-badge { border-radius: 999px; padding: 0 6px; }
+
+.mj-switcher { padding: 8px; }
+.mj-switcher row {
+  padding: 8px 12px;
+  border-radius: 10px;
+  transition: background-color 180ms ease-out;
+}
+.mj-switcher row:selected { background-color: @mj_accent; color: @mj_accent_fg; }
+
+.mj-shortcuts-head { padding: 12px 14px 8px 18px; border: none; }
+.mj-shortcuts-head .mj-heading { font-size: 1.15em; }
+.mj-shortcuts-body { padding: 2px 18px 18px 18px; }
+.mj-shortcuts .mj-card {
+  padding: 2px 4px;
+  border: none;
+  border-radius: 14px;
+  background-color: @mj_surface;
+}
+.mj-shortcuts .mj-row { min-height: 32px; border-bottom-color: @mj_border; }
+
+.mj-window { box-shadow: 0 14px 36px -18px alpha(black, 0.55); }
+.mj-window.monocle { box-shadow: none; }

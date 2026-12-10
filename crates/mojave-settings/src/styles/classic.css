@@ -1,0 +1,37 @@
+window.mojave .mj-settings list.mj-settings-nav { padding: 6px 4px; }
+window.mojave .mj-settings list.mj-settings-nav > row {
+  min-height: 26px;
+  margin: 1px 0;
+  border-radius: 2px;
+  color: @mj_fg;
+}
+window.mojave .mj-settings list.mj-settings-nav > row:hover { background-color: @mj_hover; }
+window.mojave .mj-settings list.mj-settings-nav > row:selected {
+  background-color: @mj_active;
+  color: @mj_fg;
+  font-weight: 600;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-settings list.mj-settings-nav > row:selected .mj-icon { color: @mj_fg; }
+window.mojave .mj-settings list.mj-settings-nav > row:focus-visible { outline: 1px dotted @mj_fg; outline-offset: -4px; }
+
+window.mojave .mj-settings .mj-settings-page { padding: 8px 18px 16px; }
+
+window.mojave .mj-settings .mj-mode-card {
+  padding: 6px;
+  border-color: @mj_border_strong;
+  border-radius: 2px;
+  background-color: @mj_elevated;
+  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
+}
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild { border-radius: 2px; }
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:hover .mj-mode-card { border-color: @mj_border_strong; }
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:selected .mj-mode-card {
+  border-color: @mj_border_strong;
+  background-color: @mj_active;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:selected .mj-heading { color: @mj_fg; }
+window.mojave .mj-settings flowbox.mj-mode-grid > flowboxchild:focus-visible { outline: 1px dotted @mj_fg; outline-offset: -4px; }
+
+window.mojave .mj-settings button.mj-chord { min-height: 24px; }

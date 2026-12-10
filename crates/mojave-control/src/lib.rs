@@ -5,14 +5,18 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use mojave_core::UiStyle;
 use mojave_core::config::{Action, PowerProfile};
 use mojave_core::ipc::Event;
 use mojave_core::phase::{AppearanceMode, Phase};
-use mojave_core::system::{BatteryInfo, BatteryState, LinkKind, NetworkState, WifiNetwork};
+use mojave_core::system::{
+    BatteryInfo, BatteryState, LinkKind, MIN_BRIGHTNESS, NetworkState, WifiNetwork, WifiSecurity,
+};
 use mojave_platform::{PlatformError, SessionAction};
 use mojave_ui::standalone::AppSpec;
 use mojave_ui::widgets::{
-    Segmented, SliderRow, ToggleTile, caption, hbox, icon_button, label, section, spacer, toolbar, vbox,
+    Segmented, SliderRow, ToggleTile, caption, follow_style, hbox, icon_button, icon_button_text, label, section,
+    spacer, toolbar, vbox,
 };
 use mojave_ui::{Ctx, Icon, IconView, Status, appearance, format};
 
@@ -20,6 +24,19 @@ pub const APP: AppSpec = AppSpec { id: "org.mojave.Control", title: "Quick Setti
 
 const WRITE_INTERVAL: Duration = Duration::from_millis(80);
 const TRANSITION_MS: u32 = 140;
+
+fn transition_ms(style: UiStyle) -> u32 {
+    match style {
+        UiStyle::Modern => TRANSITION_MS,
+        UiStyle::Soft => 180,
+        UiStyle::Classic | UiStyle::Console => 0,
+    }
+}
+
+fn follow_motion(r: &gtk::Revealer) {
+    follow_style(r, |r, s| r.set_transition_duration(transition_ms(s)));
+}
+
 const NOTIFY_APP: &str = "Quick Settings";
 
 const MODES: [AppearanceMode; 5] = [
@@ -30,12 +47,12 @@ const MODES: [AppearanceMode; 5] = [
     AppearanceMode::Fixed(Phase::Night),
 ];
 const TIME_SCALES: [f64; 3] = [1.0, 60.0, 600.0];
-const SESSION: [(SessionAction, Icon); 5] = [
-    (SessionAction::Lock, Icon::Lock),
-    (SessionAction::Suspend, Icon::Sleep),
-    (SessionAction::Logout, Icon::Logout),
-    (SessionAction::Reboot, Icon::Restart),
-    (SessionAction::PowerOff, Icon::Power),
+const SESSION: [(SessionAction, Icon, &str); 5] = [
+    (SessionAction::Lock, Icon::Lock, "lock"),
+    (SessionAction::Suspend, Icon::Sleep, "sleep"),
+    (SessionAction::Logout, Icon::Logout, "log out"),
+    (SessionAction::Reboot, Icon::Restart, "restart"),
+    (SessionAction::PowerOff, Icon::Power, "off"),
 ];
 
 const CSS: &str = "
@@ -56,13 +73,21 @@ const CSS: &str = "
 window.mojave button.mj-control-disclosure { min-height: 22px; padding: 0 4px 0 2px; }
 .mj-control-nets > row { min-height: 26px; padding: 0 8px; }
 .mj-control-nets .mj-check { color: @mj_accent; }
+window.mojave .mj-control-nets button.mj-icon-button { min-width: 20px; min-height: 20px; }
 ";
 
-fn install_css() {
+const LAYERS: mojave_ui::theme::StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
+
+fn install_css(ctx: &Ctx) {
     thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
     if DONE.with(|d| d.replace(true)) {
         return;
     }
+    ctx.theme.add_style_layers(LAYERS);
     let Some(display) = gtk::gdk::Display::default() else { return };
     let provider = gtk::CssProvider::new();
     provider.load_from_string(CSS);
@@ -88,7 +113,7 @@ impl ErrorLine {
     fn new() -> Self {
         let row = hbox(6);
         row.add_css_class("mj-control-error");
-        let warn = IconView::new(Icon::Warning, 14);
+        let warn = IconView::decorative(Icon::Warning, 14);
         warn.widget.add_css_class("mj-warn");
         warn.widget.set_valign(gtk::Align::Start);
         row.append(&warn.widget);
@@ -99,11 +124,9 @@ impl ErrorLine {
         let close = icon_button(Icon::Close, "Dismiss");
         close.set_valign(gtk::Align::Start);
         row.append(&close);
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(TRANSITION_MS)
-            .child(&row)
-            .build();
+        let revealer =
+            gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).child(&row).build();
+        follow_motion(&revealer);
         let this = Self { revealer, text, source: Rc::new(RefCell::new("")) };
         let r = this.revealer.clone();
         close.connect_clicked(move |_| r.set_reveal_child(false));
@@ -172,8 +195,99 @@ impl Throttle {
     }
 }
 
+#[derive(Clone)]
+struct Outputs {
+    row: gtk::Box,
+    list: gtk::DropDown,
+    names: gtk::StringList,
+    ids: Rc<RefCell<Vec<String>>>,
+    updating: Rc<Cell<bool>>,
+}
+
+impl Outputs {
+    fn new(ctx: &Ctx, err: &ErrorLine) -> Self {
+        let row = hbox(8);
+        row.set_visible(false);
+        row.append(&label("Output", &["mj-dim"]));
+        let names = gtk::StringList::new(&[]);
+        let list = gtk::DropDown::builder()
+            .model(&names)
+            .factory(&name_factory(true))
+            .list_factory(&name_factory(false))
+            .hexpand(true)
+            .tooltip_text("Apps that are already playing move over when they next start playback.")
+            .build();
+        list.update_property(&[gtk::accessible::Property::Label("Sound output")]);
+        row.append(&list);
+        let this = Self { row, list, names, ids: Rc::default(), updating: Rc::default() };
+        let (ctx, err, outputs) = (ctx.clone(), err.clone(), this.clone());
+        this.list.connect_selected_notify(move |list| {
+            if outputs.updating.get() {
+                return;
+            }
+            let Some(id) = outputs.ids.borrow().get(list.selected() as usize).cloned() else { return };
+            let audio = ctx.platform.audio.clone();
+            let (ctx, err, outputs) = (ctx.clone(), err.clone(), outputs.clone());
+            list.set_sensitive(false);
+            spawn(
+                move || audio.set_output(&id),
+                move |res| {
+                    outputs.list.set_sensitive(true);
+                    match res {
+                        Ok(()) => err.clear("Output"),
+                        Err(e) => err.show("Output", &e),
+                    }
+                    outputs.reload(&ctx);
+                    ctx.feed.refresh_status();
+                },
+            );
+        });
+        this
+    }
+
+    fn reload(&self, ctx: &Ctx) {
+        let audio = ctx.platform.audio.clone();
+        let this = self.clone();
+        spawn(
+            move || audio.outputs(),
+            move |res| {
+                let outputs = res.unwrap_or_default();
+                this.row.set_visible(outputs.len() > 1);
+                this.updating.set(true);
+                let names: Vec<&str> = outputs.iter().map(|o| o.name.as_str()).collect();
+                this.names.splice(0, this.names.n_items(), &names);
+                this.list.set_selected(
+                    outputs.iter().position(|o| o.default).map_or(gtk::INVALID_LIST_POSITION, |i| i as u32),
+                );
+                this.updating.set(false);
+                *this.ids.borrow_mut() = outputs.into_iter().map(|o| o.id).collect();
+            },
+        );
+    }
+}
+
+fn name_factory(ellipsize: bool) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let l = label("", &[]);
+        if ellipsize {
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        }
+        item.downcast_ref::<gtk::ListItem>().expect("list item").set_child(Some(&l));
+    });
+    factory.connect_bind(|_, item| {
+        let item = item.downcast_ref::<gtk::ListItem>().expect("list item");
+        if let (Some(l), Some(s)) =
+            (item.child().and_downcast::<gtk::Label>(), item.item().and_downcast::<gtk::StringObject>())
+        {
+            l.set_text(&s.string());
+        }
+    });
+    factory
+}
+
 pub fn build(ctx: &Ctx) -> gtk::Widget {
-    install_css();
+    install_css(ctx);
     let root = vbox(0);
     root.add_css_class("mj-control");
     root.set_hexpand(true);
@@ -181,20 +295,27 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let err = ErrorLine::new();
 
     let header = toolbar();
+    header.add_css_class("mj-control-head");
     let date = label("", &["mj-heading"]);
+    let title = label("Control center", &["mj-heading"]);
     header.append(&date);
+    header.append(&title);
     header.append(&spacer());
-    let batt_icon = IconView::new(Icon::battery(100.0, false), 14);
+    let batt_icon = IconView::decorative(Icon::battery(100.0, false), 14);
     let batt = label("", &["mj-num", "mj-dim"]);
     header.append(&batt_icon.widget);
     header.append(&batt);
     root.append(&header);
+    let d = date.downgrade();
+    follow_style(&title, move |title, style| {
+        let strip = matches!(style, UiStyle::Classic | UiStyle::Console);
+        title.set_visible(strip);
+        if let Some(d) = d.upgrade() {
+            d.set_visible(!strip);
+        }
+    });
 
     let body = vbox(8);
-    body.set_margin_top(8);
-    body.set_margin_bottom(10);
-    body.set_margin_start(10);
-    body.set_margin_end(10);
     body.append(&err.revealer);
 
     let grid = gtk::Grid::builder().column_spacing(6).row_spacing(6).column_homogeneous(true).build();
@@ -202,17 +323,46 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     let dnd = ToggleTile::new(Icon::Bell, "Do Not Disturb");
     let mute = ToggleTile::new(Icon::Volume(3), "Mute");
     let adaptive = ToggleTile::new(Icon::Adaptive, "Adaptive");
-    grid.attach(&wifi.button, 0, 0, 1, 1);
-    grid.attach(&dnd.button, 1, 0, 1, 1);
-    grid.attach(&mute.button, 0, 1, 1, 1);
-    grid.attach(&adaptive.button, 1, 1, 1, 1);
+    let tiles = [wifi.button.clone(), dnd.button.clone(), mute.button.clone(), adaptive.button.clone()];
+    follow_style(&grid, move |grid, style| {
+        let columns = if style == UiStyle::Console { 1 } else { 2 };
+        for (i, t) in tiles.iter().enumerate() {
+            if t.parent().is_some() {
+                grid.remove(t);
+            }
+            grid.attach(t, (i % columns) as i32, (i / columns) as i32, 1, 1);
+        }
+        let gap = match style {
+            UiStyle::Soft => 8,
+            UiStyle::Console => 0,
+            _ => 6,
+        };
+        grid.set_row_spacing(gap);
+        grid.set_column_spacing(gap);
+    });
     body.append(&grid);
+    follow_style(&body, |body, style| {
+        let (top, side, bottom, spacing) = match style {
+            UiStyle::Modern => (8, 10, 10, 8),
+            UiStyle::Classic => (8, 8, 8, 8),
+            UiStyle::Soft => (14, 14, 14, 12),
+            UiStyle::Console => (4, 8, 6, 4),
+        };
+        body.set_margin_top(top);
+        body.set_margin_bottom(bottom);
+        body.set_margin_start(side);
+        body.set_margin_end(side);
+        body.set_spacing(spacing);
+    });
 
     let volume = SliderRow::new(Icon::Volume(3), "Volume");
     let brightness = SliderRow::new(Icon::Brightness, "Brightness");
+    brightness.scale.set_range(f64::from(MIN_BRIGHTNESS), 1.0);
     brightness.widget.set_visible(false);
+    let outputs = Outputs::new(ctx, &err);
     let sliders = vbox(2);
     sliders.append(&volume.widget);
+    sliders.append(&outputs.row);
     sliders.append(&brightness.widget);
     body.append(&sliders);
 
@@ -248,6 +398,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         .build();
     root.append(&scroll);
     root.append(&session_bar(ctx, &err, &root));
+    let keys = label("↑↓ move  space toggle  esc close", &["mj-control-keys"]);
+    keys.set_xalign(0.0);
+    follow_style(&keys, |k, style| k.set_visible(style == UiStyle::Console));
+    root.append(&keys);
 
     let power_pending = Rc::new(Cell::new(false));
     let vol_write = {
@@ -285,8 +439,8 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
         let (wifi, mute, volume, brightness, power) =
             (wifi.clone(), mute.clone(), volume.clone(), brightness.clone(), power.clone());
         let (vol_write, bright_write, power_pending) = (vol_write.clone(), bright_write.clone(), power_pending.clone());
-        let (batt, batt_icon, nets) = (batt.clone(), batt_icon.clone(), nets.clone());
-        let wifi_was = Cell::new(None);
+        let (batt, batt_icon, nets, outputs) = (batt.clone(), batt_icon.clone(), nets.clone(), outputs.clone());
+        let (ctx, wifi_was, device_was) = (ctx.clone(), Cell::new(None), RefCell::new(None));
         Rc::new(move |s: &Status| {
             match &s.battery {
                 Some(b) => {
@@ -319,6 +473,10 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
                 &a.device
             });
             volume.icon.set(Icon::volume(a.volume, a.muted));
+            if device_was.borrow().as_ref() != Some(&a.device) {
+                *device_was.borrow_mut() = Some(a.device.clone());
+                outputs.reload(&ctx);
+            }
             if !vol_write.busy() {
                 volume.set_value(f64::from(a.volume));
             }
@@ -502,10 +660,11 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     }
 
     {
-        let (ctx, date, apply_mode) = (ctx.clone(), date.clone(), apply_mode.clone());
+        let (ctx, date, apply_mode, outputs) = (ctx.clone(), date.clone(), apply_mode.clone(), outputs.clone());
         root.connect_map(move |_| {
             date.set_text(&ctx.clock.now().short_date());
             apply_mode();
+            outputs.reload(&ctx);
             ctx.feed.refresh_status();
         });
     }
@@ -575,7 +734,7 @@ impl Networks {
     fn new(ctx: &Ctx, err: &ErrorLine) -> Self {
         let widget = vbox(4);
         let head = hbox(2);
-        let chevron = IconView::new(Icon::ChevronRight, 12);
+        let chevron = IconView::decorative(Icon::ChevronRight, 12);
         let title = hbox(4);
         title.append(&chevron.widget);
         title.append(&label("Wi-Fi networks", &["mj-section"]));
@@ -597,11 +756,9 @@ impl Networks {
         let content = vbox(4);
         content.append(&list);
         content.append(&note);
-        let revealer = gtk::Revealer::builder()
-            .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(TRANSITION_MS)
-            .child(&content)
-            .build();
+        let revealer =
+            gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).child(&content).build();
+        follow_motion(&revealer);
         widget.append(&revealer);
 
         let inner = Rc::new(NetworksInner {
@@ -631,9 +788,10 @@ impl Networks {
         let t = this.clone();
         this.inner.list.connect_row_activated(move |_, row| {
             let net = t.inner.found.borrow().get(row.index() as usize).cloned();
+            let prompting = |n: &WifiNetwork| t.inner.prompt.borrow().as_ref().is_some_and(|p| p.ssid == n.ssid);
             match net.filter(|n| !n.connected) {
-                Some(n) if needs_password(&n) => t.open_prompt(&n.ssid, row),
-                Some(n) => t.join(n.ssid),
+                Some(n) if needs_password(&n) || prompting(&n) => t.open_prompt(&n.ssid, row, None),
+                Some(n) => t.join(n),
                 None => {}
             }
         });
@@ -665,23 +823,32 @@ impl Networks {
         let keep = s.prompt.borrow().clone();
         if let Some(p) = &keep {
             p.detach();
-            if !found.iter().any(|n| n.ssid == p.ssid && needs_password(n)) {
+            if !found.iter().any(|n| n.ssid == p.ssid && n.security.needs_password()) {
                 s.prompt.take();
             }
         }
         s.list.remove_all();
         for n in &found {
             let line = hbox(8);
-            line.append(&IconView::new(Icon::wifi(Some(n.signal)), 14).widget);
+            let mark = label(if n.connected { "*" } else { " " }, &["mj-net-mark"]);
+            follow_style(&mark, |m, style| m.set_visible(style == UiStyle::Console));
+            line.append(&mark);
+            line.append(&IconView::decorative(Icon::wifi(Some(n.signal)), 14).widget);
             let name = label(&n.ssid, &[]);
             name.set_hexpand(true);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             line.append(&name);
-            if n.secured {
-                line.append(&label("Secured", &["mj-caption"]));
+            let caption = security_caption(n.security);
+            if let Some(c) = caption {
+                line.append(&label(c, &["mj-caption"]));
+            }
+            let change = (n.saved && n.security.needs_password()).then(|| icon_button(Icon::Lock, "Change password"));
+            let forget = n.saved.then(|| icon_button(Icon::Trash, "Forget network"));
+            for b in change.iter().chain(&forget) {
+                line.append(b);
             }
             if n.connected {
-                let check = IconView::new(Icon::Check, 12);
+                let check = IconView::decorative(Icon::Check, 12);
                 check.widget.add_css_class("mj-check");
                 line.append(&check.widget);
             }
@@ -694,9 +861,19 @@ impl Networks {
             r.update_property(&[gtk::accessible::Property::Label(&format!(
                 "{}{}{}",
                 n.ssid,
-                if n.secured { ", secured" } else { "" },
+                caption.map(|c| format!(", {c}")).unwrap_or_default(),
                 if n.connected { ", connected" } else { "" }
             ))]);
+            if let Some(b) = change {
+                let (t, ssid, r) = (self.clone(), n.ssid.clone(), r.clone());
+                b.connect_clicked(move |_| {
+                    t.open_prompt(&ssid, &r, Some(&format!("Enter the new password for {ssid}.")))
+                });
+            }
+            if let Some(b) = forget {
+                let (t, ssid) = (self.clone(), n.ssid.clone());
+                b.connect_clicked(move |_| t.forget(ssid.clone()));
+            }
             s.list.append(&r);
         }
         s.list.set_visible(!found.is_empty());
@@ -711,11 +888,12 @@ impl Networks {
         *s.found.borrow_mut() = found;
     }
 
-    fn join(&self, ssid: String) {
+    fn join(&self, n: WifiNetwork) {
         let s = &self.inner;
-        s.note.set_text(&format!("Joining {ssid}…"));
+        s.note.set_text(&format!("Joining {}…", n.ssid));
         s.note.set_visible(true);
         let net = s.ctx.platform.network.clone();
+        let ssid = n.ssid.clone();
         let this = self.clone();
         spawn(
             move || net.connect(&ssid, None),
@@ -728,10 +906,44 @@ impl Networks {
                         s.ctx.feed.refresh_status();
                         this.scan();
                     }
-                    Err(e) => s.err.show("Join network", &e),
+                    Err(e) => match this.row(&n.ssid).filter(|_| n.security.needs_password()) {
+                        Some(row) => {
+                            s.err.clear("Join network");
+                            let note = format!("Wrong password? Enter the current password for {}.", n.ssid);
+                            this.open_prompt(&n.ssid, &row, Some(&note));
+                        }
+                        None => s.err.show("Join network", &e),
+                    },
                 }
             },
         );
+    }
+
+    fn forget(&self, ssid: String) {
+        let net = self.inner.ctx.platform.network.clone();
+        let this = self.clone();
+        spawn(
+            move || net.forget(&ssid).map(|()| ssid),
+            move |res| {
+                let s = &this.inner;
+                match res {
+                    Ok(ssid) => {
+                        s.err.clear("Forget network");
+                        if s.prompt.borrow().as_ref().is_some_and(|p| p.ssid == ssid) {
+                            this.close_prompt();
+                        }
+                        s.ctx.feed.refresh_status();
+                        this.scan();
+                    }
+                    Err(e) => s.err.show("Forget network", &e),
+                }
+            },
+        );
+    }
+
+    fn row(&self, ssid: &str) -> Option<gtk::ListBoxRow> {
+        let i = self.inner.found.borrow().iter().position(|n| n.ssid == ssid)?;
+        self.inner.list.row_at_index(i as i32)
     }
 
     fn close_prompt(&self) {
@@ -741,13 +953,16 @@ impl Networks {
         }
     }
 
-    fn open_prompt(&self, ssid: &str, row: &gtk::ListBoxRow) {
+    fn open_prompt(&self, ssid: &str, row: &gtk::ListBoxRow, note: Option<&str>) {
         let current = self.inner.prompt.borrow().clone();
         if let Some(p) = current {
             if !p.entry.is_sensitive() {
                 return;
             }
             if p.ssid == ssid {
+                if note.is_some() {
+                    p.set_note(note);
+                }
                 p.entry.grab_focus();
                 return;
             }
@@ -755,6 +970,7 @@ impl Networks {
         }
         let Some(holder) = row.child().and_downcast::<gtk::Box>() else { return };
         let p = Prompt::new(ssid);
+        p.set_note(note);
         let t = self.clone();
         p.entry.connect_activate(move |_| t.submit());
         let t = self.clone();
@@ -805,13 +1021,23 @@ impl Networks {
 }
 
 fn needs_password(n: &WifiNetwork) -> bool {
-    n.secured && !n.saved && !n.connected
+    n.security.needs_password() && !n.saved && !n.connected
+}
+
+fn security_caption(security: WifiSecurity) -> Option<&'static str> {
+    match security {
+        WifiSecurity::Psk | WifiSecurity::Sae | WifiSecurity::PskSae => Some("Secured"),
+        WifiSecurity::Wep => Some("WEP"),
+        WifiSecurity::Enterprise => Some("Enterprise"),
+        WifiSecurity::Open | WifiSecurity::Owe => None,
+    }
 }
 
 #[derive(Clone)]
 struct Prompt {
     ssid: String,
     form: gtk::Box,
+    note: gtk::Label,
     entry: gtk::PasswordEntry,
     spinner: gtk::Spinner,
     connect: gtk::Button,
@@ -840,10 +1066,20 @@ impl Prompt {
         buttons.append(&spacer());
         buttons.append(&cancel);
         buttons.append(&connect);
+        let note = caption("");
+        note.set_wrap(true);
+        note.set_xalign(0.0);
+        note.set_visible(false);
+        form.append(&note);
         form.append(&entry);
         form.append(&error);
         form.append(&buttons);
-        Self { ssid: ssid.to_owned(), form, entry, spinner, connect, cancel, error }
+        Self { ssid: ssid.to_owned(), form, note, entry, spinner, connect, cancel, error }
+    }
+
+    fn set_note(&self, text: Option<&str>) {
+        self.note.set_text(text.unwrap_or_default());
+        self.note.set_visible(text.is_some());
     }
 
     fn set_busy(&self, busy: bool) {
@@ -933,9 +1169,9 @@ impl TimeLapse {
 fn session_bar(ctx: &Ctx, err: &ErrorLine, root: &gtk::Box) -> gtk::Stack {
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
-        .transition_duration(TRANSITION_MS)
         .css_classes(["mj-control-footer"])
         .build();
+    follow_style(&stack, |st, s| st.set_transition_duration(transition_ms(s)));
 
     let actions = hbox(2);
     actions.append(&label("Session", &["mj-dim"]));
@@ -952,8 +1188,8 @@ fn session_bar(ctx: &Ctx, err: &ErrorLine, root: &gtk::Box) -> gtk::Stack {
     stack.add_named(&confirm, Some("confirm"));
 
     let chosen: Rc<Cell<Option<SessionAction>>> = Rc::default();
-    for (action, icon) in SESSION {
-        let b = icon_button(icon, action.label());
+    for (action, icon, text) in SESSION {
+        let b = icon_button_text(icon, action.label(), text);
         let (ctx, err, stack, chosen, question, go) =
             (ctx.clone(), err.clone(), stack.clone(), chosen.clone(), question.clone(), go.clone());
         b.connect_clicked(move |_| match action {
@@ -995,9 +1231,14 @@ fn session_bar(ctx: &Ctx, err: &ErrorLine, root: &gtk::Box) -> gtk::Stack {
 }
 
 fn run_session(ctx: &Ctx, err: &ErrorLine, action: SessionAction) {
-    if action == SessionAction::Logout {
+    let routed = match action {
+        SessionAction::Logout => Some(Action::Logout),
+        SessionAction::Lock => Some(Action::Lock),
+        _ => None,
+    };
+    if let Some(a) = routed {
         ctx.dismiss_overlays();
-        ctx.perform(Action::Logout);
+        ctx.perform(a);
         return;
     }
     let power = ctx.platform.power.clone();
@@ -1070,11 +1311,21 @@ mod tests {
 
     #[test]
     fn password_prompt_only_for_unknown_secured() {
-        let net =
-            |secured, connected, saved| WifiNetwork { ssid: "Basecamp".into(), signal: 60, secured, connected, saved };
-        assert!(needs_password(&net(true, false, false)));
-        assert!(!needs_password(&net(true, false, true)));
-        assert!(!needs_password(&net(false, false, false)));
-        assert!(!needs_password(&net(true, true, false)));
+        let net = |security, connected, saved| WifiNetwork {
+            ssid: "Basecamp".into(),
+            signal: 60,
+            security,
+            connected,
+            saved,
+        };
+        assert!(needs_password(&net(WifiSecurity::Psk, false, false)));
+        assert!(needs_password(&net(WifiSecurity::Sae, false, false)));
+        assert!(needs_password(&net(WifiSecurity::PskSae, false, false)));
+        assert!(!needs_password(&net(WifiSecurity::Psk, false, true)));
+        assert!(!needs_password(&net(WifiSecurity::Open, false, false)));
+        assert!(!needs_password(&net(WifiSecurity::Owe, false, false)));
+        assert!(!needs_password(&net(WifiSecurity::Wep, false, false)));
+        assert!(!needs_password(&net(WifiSecurity::Enterprise, false, false)));
+        assert!(!needs_password(&net(WifiSecurity::Psk, true, false)));
     }
 }

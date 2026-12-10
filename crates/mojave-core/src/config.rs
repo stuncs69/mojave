@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -6,22 +7,50 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::phase::AppearanceMode;
+use crate::style::UiStyle;
+use crate::system::Resolution;
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub const CONFIG_VERSION: u32 = 3;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    #[serde(default)]
+    pub version: u32,
     pub appearance: Appearance,
     pub tiling: Tiling,
     pub bar: Bar,
     pub notifications: Notifications,
     pub launcher: Launcher,
     pub power: Power,
+    pub displays: Displays,
+    pub input: Input,
     pub keybindings: Keybindings,
 }
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            appearance: Appearance::default(),
+            tiling: Tiling::default(),
+            bar: Bar::default(),
+            notifications: Notifications::default(),
+            launcher: Launcher::default(),
+            power: Power::default(),
+            displays: Displays::default(),
+            input: Input::default(),
+            keybindings: Keybindings::default(),
+        }
+    }
+}
+
+pub const DEFAULT_UI_FONT: &str = "IBM Plex Sans";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    pub style: UiStyle,
     pub mode: AppearanceMode,
     pub transition_minutes: u32,
     pub latitude: Option<f64>,
@@ -37,11 +66,12 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Self {
+            style: UiStyle::Modern,
             mode: AppearanceMode::Adaptive,
             transition_minutes: 40,
             latitude: None,
             longitude: None,
-            ui_font: "IBM Plex Sans".into(),
+            ui_font: DEFAULT_UI_FONT.into(),
             mono_font: "Iosevka".into(),
             font_size: 10.0,
             adaptive_wallpaper: true,
@@ -166,6 +196,74 @@ impl Default for Power {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Displays {
+    pub outputs: BTreeMap<String, OutputConfig>,
+}
+
+impl Displays {
+    pub fn output(&self, name: &str) -> OutputConfig {
+        self.outputs.get(name).cloned().unwrap_or_default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OutputConfig {
+    pub enabled: bool,
+    pub mode: Option<Resolution>,
+    pub placement: Placement,
+    pub primary: bool,
+}
+
+impl Default for OutputConfig {
+    fn default() -> Self {
+        Self { enabled: true, mode: None, placement: Placement::Right, primary: false }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Placement {
+    #[default]
+    Right,
+    Left,
+    Above,
+    Below,
+    Mirror,
+}
+
+impl Placement {
+    pub const ALL: [Placement; 5] =
+        [Placement::Right, Placement::Left, Placement::Above, Placement::Below, Placement::Mirror];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Placement::Right => "Right of primary",
+            Placement::Left => "Left of primary",
+            Placement::Above => "Above primary",
+            Placement::Below => "Below primary",
+            Placement::Mirror => "Mirror primary",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub tap_to_click: bool,
+    pub natural_scrolling: bool,
+    pub pointer_speed: f64,
+    pub disable_while_typing: bool,
+}
+
+impl Default for Input {
+    fn default() -> Self {
+        Self { tap_to_click: true, natural_scrolling: false, pointer_speed: 0.0, disable_while_typing: true }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Keybinding {
     pub chord: String,
@@ -182,6 +280,8 @@ pub enum Action {
     Settings,
     Files,
     Monitor,
+    Shortcuts,
+    SwitchWindow,
     Workspace(u32),
     MoveToWorkspace(u32),
     Focus(Direction),
@@ -231,6 +331,8 @@ impl Action {
             Action::Settings => "Open settings".into(),
             Action::Files => "Open files".into(),
             Action::Monitor => "Open monitor".into(),
+            Action::Shortcuts => "Show keyboard shortcuts".into(),
+            Action::SwitchWindow => "Switch windows".into(),
             Action::Workspace(n) => format!("Go to workspace {n}"),
             Action::MoveToWorkspace(n) => format!("Move window to workspace {n}"),
             Action::Focus(d) => format!("Focus {}", d.label()),
@@ -317,6 +419,8 @@ impl Default for Keybindings {
             kb("super + q", Close),
             kb("super + f", ToggleMonocle),
             kb("super + p", NextPhase),
+            kb("super + slash", Shortcuts),
+            kb("super + Tab", SwitchWindow),
         ];
         for (key, dir) in
             [("h", Direction::West), ("j", Direction::South), ("k", Direction::North), ("l", Direction::East)]
@@ -351,6 +455,10 @@ fn kb(chord: &str, action: Action) -> Keybinding {
     Keybinding { chord: chord.into(), action }
 }
 
+fn same_chord(a: &str, b: &str) -> bool {
+    a.chars().filter(|c| !c.is_whitespace()).eq(b.chars().filter(|c| !c.is_whitespace()))
+}
+
 #[derive(Debug)]
 pub enum ConfigError {
     Io(io::Error),
@@ -378,7 +486,33 @@ impl From<io::Error> for ConfigError {
 
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))
+        let mut config: Self = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        config.migrate();
+        Ok(config)
+    }
+
+    fn migrate(&mut self) {
+        if self.version < 1 {
+            self.add_default_bindings(Action::runs_in_daemon);
+        }
+        if self.version < 2 {
+            self.add_default_bindings(|a| *a == Action::Shortcuts);
+        }
+        if self.version < 3 {
+            self.add_default_bindings(|a| *a == Action::SwitchWindow);
+        }
+        self.version = self.version.max(CONFIG_VERSION);
+    }
+
+    fn add_default_bindings(&mut self, pick: impl Fn(&Action) -> bool) {
+        let bound = &self.keybindings.0;
+        let added: Vec<Keybinding> = Keybindings::default()
+            .0
+            .into_iter()
+            .filter(|kb| pick(&kb.action))
+            .filter(|kb| !bound.iter().any(|b| b.action == kb.action || same_chord(&b.chord, &kb.chord)))
+            .collect();
+        self.keybindings.0.extend(added);
     }
 
     pub fn to_toml(&self) -> String {
@@ -491,5 +625,65 @@ mod tests {
         c.save(&path).unwrap();
         assert_eq!(Config::load(&path).unwrap(), c);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn pre_version_keybindings_gain_new_defaults_once() {
+        let old = "[[keybindings]]\nchord = \"super + Return\"\naction = { do = \"terminal\" }\n\n\
+                   [[keybindings]]\nchord = \"Print\"\naction = { do = \"exec\", arg = \"my-shot\" }\n\n\
+                   [[keybindings]]\nchord = \"super+F1\"\naction = { do = \"volume_up\" }\n";
+        let c = Config::from_toml(old).unwrap();
+        assert_eq!(c.version, CONFIG_VERSION);
+        let chords = |action: &Action| -> Vec<&str> {
+            c.keybindings.0.iter().filter(|kb| kb.action == *action).map(|kb| kb.chord.as_str()).collect()
+        };
+        assert_eq!(chords(&Action::ToggleMute), ["XF86AudioMute"]);
+        assert_eq!(chords(&Action::VolumeUp), ["super+F1"]);
+        assert_eq!(chords(&Action::Exec("my-shot".into())), ["Print"]);
+        assert!(chords(&Action::Screenshot(ScreenshotMode::Screen)).is_empty());
+        assert_eq!(chords(&Action::Screenshot(ScreenshotMode::Area)), ["shift + Print", "super + shift + s"]);
+        assert!(chords(&Action::Workspace(1)).is_empty());
+        assert_eq!(chords(&Action::Shortcuts), ["super + slash"]);
+        assert_eq!(chords(&Action::SwitchWindow), ["super + Tab"]);
+
+        let mut saved = c.clone();
+        saved.keybindings.0.retain(|kb| kb.action != Action::ToggleMute);
+        assert_eq!(Config::from_toml(&saved.to_toml()).unwrap(), saved);
+    }
+
+    #[test]
+    fn version_2_gains_the_switcher_unless_its_chord_is_taken() {
+        let v2 = "version = 2\n\n[[keybindings]]\nchord = \"super + q\"\naction = { do = \"close\" }\n";
+        let c = Config::from_toml(v2).unwrap();
+        assert_eq!(c.version, 3);
+        let actions: Vec<&Action> = c.keybindings.0.iter().map(|kb| &kb.action).collect();
+        assert_eq!(actions, [&Action::Close, &Action::SwitchWindow]);
+
+        let taken =
+            "version = 2\n\n[[keybindings]]\nchord = \"super+Tab\"\naction = { do = \"exec\", arg = \"rofi\" }\n";
+        let c = Config::from_toml(taken).unwrap();
+        assert!(c.keybindings.0.iter().all(|kb| kb.action != Action::SwitchWindow));
+
+        let switched =
+            Config::from_toml("[[keybindings]]\nchord = \"alt + Tab\"\naction = { do = \"switch_window\" }\n");
+        assert_eq!(switched.unwrap().keybindings.0.iter().filter(|kb| kb.action == Action::SwitchWindow).count(), 1);
+    }
+
+    #[test]
+    fn displays_and_input_round_trip_through_toml() {
+        let text = "[displays.outputs.HDMI-1]\nmode = \"1280x720\"\nplacement = \"mirror\"\n\n\
+                    [displays.outputs.eDP-1]\nprimary = true\n\n[input]\npointer_speed = -0.25\n";
+        let c = Config::from_toml(text).unwrap();
+        let hdmi = c.displays.output("HDMI-1");
+        assert_eq!(hdmi.mode, Some(Resolution { width: 1280, height: 720 }));
+        assert_eq!(hdmi.placement, Placement::Mirror);
+        assert!(hdmi.enabled && !hdmi.primary);
+        assert!(c.displays.output("eDP-1").primary);
+        assert_eq!(c.displays.output("DP-2"), OutputConfig::default());
+        assert_eq!(c.input.pointer_speed, -0.25);
+        assert!(c.input.tap_to_click && c.input.disable_while_typing && !c.input.natural_scrolling);
+        assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+        assert!(Config::from_toml("[displays.outputs.X]\nmode = \"wide\"\n").is_err());
+        assert!(Config::from_toml("[displays.outputs.X]\nmode = \"0x768\"\n").is_err());
     }
 }

@@ -4,23 +4,69 @@ use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 use mojave_core::config::Action;
 use mojave_core::ipc::Event;
 use mojave_core::phase::{AppearanceMode, Phase};
-use mojave_core::system::{BatteryState, LinkKind, WorkspaceInfo};
-use mojave_ui::widgets::{hbox, label};
+use mojave_core::system::{BatteryState, LinkKind, WindowInfo, WorkspaceInfo};
+use mojave_ui::widgets::{follow_style, hbox, label};
 use mojave_ui::{Ctx, Icon, IconView, appearance, format, widgets::Sparkline};
 
+use crate::switcher::Switcher;
 use crate::tray::Tray;
+use crate::windows::{FocusFn, WindowList};
 
 pub struct Bar {
     pub widget: gtk::CenterBox,
     ws_box: gtk::Box,
     ws_buttons: RefCell<Vec<gtk::Button>>,
-    title: gtk::Label,
+    ws_dots: Cell<bool>,
+    focused_ws: Cell<Option<u32>>,
+    window_list: Rc<WindowList>,
+    windows: RefCell<Vec<WindowInfo>>,
+    switcher: Rc<Switcher>,
+    origin: Rc<Cell<(i32, i32)>>,
     control: gtk::MenuButton,
     history: gtk::MenuButton,
+    shortcuts: gtk::MenuButton,
     ctx: Ctx,
+}
+
+pub(crate) fn icon_or_text(icon: &impl IsA<gtk::Widget>, text: &gtk::Label) {
+    let text = text.downgrade();
+    follow_style(icon.upcast_ref(), move |icon, style| {
+        let console = style == UiStyle::Console;
+        icon.set_visible(!console);
+        if let Some(t) = text.upgrade() {
+            t.set_visible(console);
+        }
+    });
+}
+
+pub(crate) fn tag(text: &str) -> gtk::Label {
+    let l = label(text, &["mj-bar-tag"]);
+    l.set_visible(false);
+    l
+}
+
+pub(crate) fn glyph(icon: Icon, size: i32, text: &str) -> gtk::Box {
+    let b = hbox(0);
+    b.set_halign(gtk::Align::Center);
+    let icon = IconView::new(icon, size).widget;
+    let text = tag(text);
+    icon_or_text(&icon, &text);
+    b.append(&icon);
+    b.append(&text);
+    b
+}
+
+fn status_segment(icon: &IconView, tag_text: &str) -> (gtk::Box, gtk::Label) {
+    let b = segment();
+    let t = tag(tag_text);
+    icon_or_text(&icon.widget, &t);
+    b.append(&icon.widget);
+    b.append(&t);
+    (b, t)
 }
 
 fn segment() -> gtk::Box {
@@ -38,22 +84,43 @@ fn bar_popover(child: &gtk::Widget) -> gtk::Popover {
 
     child.set_size_request(child.width_request().max(340), child.height_request().max(440));
     p.add_css_class("mj-bar-popover");
+    p.connect_show(|p| {
+        let offset = if mojave_ui::widgets::current_style() == UiStyle::Soft {
+            let below = p.parent().and_then(|button| {
+                let bar = button.ancestor(gtk::CenterBox::static_type())?;
+                let b = button.compute_bounds(&bar)?;
+                Some(bar.height() - (b.y() + b.height()).round() as i32)
+            });
+            10 + below.unwrap_or(0)
+        } else {
+            4
+        };
+        p.set_offset(0, offset);
+    });
     p.set_offset(0, 4);
     p
 }
 
+const LAYERS: mojave_ui::theme::StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
+
 impl Bar {
-    pub fn new(ctx: &Ctx, control_panel: &gtk::Widget, history_panel: &gtk::Widget) -> Rc<Bar> {
+    pub fn new(ctx: &Ctx, control_panel: &gtk::Widget, history_panel: &gtk::Widget, focus: FocusFn) -> Rc<Bar> {
+        ctx.theme.add_style_layers(LAYERS);
         let height = ctx.config.get().bar.height as i32;
         let widget = gtk::CenterBox::new();
         widget.add_css_class("mj-statusbar");
         widget.set_height_request(height);
+        widget.set_valign(gtk::Align::Start);
 
         let left = hbox(8);
         let mark = gtk::Button::builder()
-            .child(&IconView::new(Icon::Mojave, 14).widget)
+            .child(&glyph(Icon::Mojave, 14, "run"))
             .tooltip_text("Launcher")
-            .css_classes(["mj-icon-button"])
+            .css_classes(["mj-icon-button", "mj-bar-mark", "mj-bar-item"])
             .build();
         mark.update_property(&[gtk::accessible::Property::Label("Open launcher")]);
         let c = ctx.clone();
@@ -61,15 +128,14 @@ impl Bar {
         left.append(&mark);
         let ws_box = hbox(2);
         ws_box.set_valign(gtk::Align::Center);
+        ws_box.add_css_class("mj-ws-well");
         left.append(&ws_box);
-        let title = label("", &["mj-dim"]);
-        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        title.set_max_width_chars(48);
-        left.append(&title);
+        let window_list = WindowList::new(focus.clone());
+        left.append(&window_list.widget);
         widget.set_start_widget(Some(&left));
 
         let clock_label = num("");
-        let bell = IconView::new(Icon::Bell, 13);
+        let bell = IconView::decorative(Icon::Bell, 13);
         let badge = label("", &["mj-badge"]);
         badge.set_visible(false);
         let clock_box = segment();
@@ -77,28 +143,34 @@ impl Bar {
         clock_box.append(&bell.widget);
         clock_box.append(&badge);
         let history = gtk::MenuButton::builder().child(&clock_box).popover(&bar_popover(history_panel)).build();
+        history.add_css_class("mj-bar-clock");
+        history.add_css_class("mj-bar-item");
         history.set_tooltip_text(Some("Notifications"));
         widget.set_center_widget(Some(&history));
 
+        let origin = Rc::new(Cell::new((0, 0)));
         let right = hbox(12);
         right.set_valign(gtk::Align::Center);
         if !ctx.preview {
-            right.append(&Tray::new(ctx).widget);
+            let tray = Tray::new(ctx, origin.clone()).widget.clone();
+            follow_style(&tray, |w, style| w.set_visible(style != UiStyle::Console));
+            right.append(&tray);
         }
 
-        let phase_icon = IconView::new(Icon::Adaptive, 13);
+        let phase_icon = IconView::decorative(Icon::Adaptive, 13);
         let phase_label = label("", &[]);
         let phase = segment();
         phase.append(&phase_icon.widget);
         phase.append(&phase_label);
         right.append(&phase);
 
-        let cpu = segment();
+        let (cpu, _) = status_segment(&IconView::new(Icon::Cpu, 13), "cpu");
         cpu.set_tooltip_text(Some("CPU"));
-        cpu.append(&IconView::new(Icon::Cpu, 13).widget);
         let spark = Sparkline::new(24, Some(100.0), 12);
         spark.widget.set_content_width(36);
         spark.widget.set_valign(gtk::Align::Center);
+        spark.widget.add_css_class("mj-bar-spark");
+        follow_style(&spark.widget, |w, style| w.set_visible(style != UiStyle::Console));
         cpu.append(&spark.widget);
         let cpu_label = num("--%");
         cpu_label.set_width_chars(4);
@@ -106,8 +178,7 @@ impl Bar {
         cpu.append(&cpu_label);
         right.append(&cpu);
 
-        let mem = segment();
-        mem.append(&IconView::new(Icon::Memory, 13).widget);
+        let (mem, _) = status_segment(&IconView::new(Icon::Memory, 13), "mem");
         let mem_label = num("--");
         mem.append(&mem_label);
         right.append(&mem);
@@ -116,37 +187,52 @@ impl Bar {
         let net_label = label("", &[]);
         net_label.set_max_width_chars(14);
         net_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let net = segment();
-        net.append(&net_icon.widget);
+        let (net, net_tag) = status_segment(&net_icon, "net");
         net.append(&net_label);
         right.append(&net);
 
         let vol_icon = IconView::new(Icon::Volume(2), 13);
         let vol_label = num("");
-        let vol = segment();
+        let (vol, _) = status_segment(&vol_icon, "vol");
         vol.set_tooltip_text(Some("Volume (scroll to adjust)"));
-        vol.append(&vol_icon.widget);
         vol.append(&vol_label);
         right.append(&vol);
 
         let bat_icon = IconView::new(Icon::battery(100.0, false), 15);
         let bat_label = num("");
-        let bat = segment();
-        bat.append(&bat_icon.widget);
+        let (bat, _) = status_segment(&bat_icon, "bat");
         bat.append(&bat_label);
         right.append(&bat);
 
+        let shortcuts = crate::shortcuts::button(ctx, widget.upcast_ref());
+        right.append(&shortcuts);
+
         let control = gtk::MenuButton::builder()
-            .child(&IconView::new(Icon::Sliders, 13).widget)
+            .child(&glyph(Icon::Sliders, 13, "ctl"))
             .popover(&bar_popover(control_panel))
             .tooltip_text("Control center")
             .build();
+        control.add_css_class("mj-bar-item");
         control.update_property(&[gtk::accessible::Property::Label("Control center")]);
         right.append(&control);
         widget.set_end_widget(Some(&right));
 
-        let bar =
-            Rc::new(Bar { widget, ws_box, ws_buttons: RefCell::default(), title, control, history, ctx: ctx.clone() });
+        let switcher = Switcher::new(ctx, widget.upcast_ref(), focus);
+        let bar = Rc::new(Bar {
+            widget,
+            ws_box,
+            ws_buttons: RefCell::default(),
+            ws_dots: Cell::new(false),
+            focused_ws: Cell::new(None),
+            window_list,
+            windows: RefCell::default(),
+            switcher,
+            origin,
+            control,
+            history,
+            shortcuts,
+            ctx: ctx.clone(),
+        });
 
         let c = ctx.clone();
         let tick = move || {
@@ -218,14 +304,17 @@ impl Bar {
             match &st.network.link {
                 Some(l) if l.kind == LinkKind::Wifi => {
                     net_icon.set(Icon::wifi(l.signal.or(Some(100))));
+                    net_tag.set_text("wifi");
                     net_label.set_text(&l.name);
                 }
                 Some(l) => {
                     net_icon.set(Icon::Ethernet);
+                    net_tag.set_text("eth");
                     net_label.set_text(&l.interface);
                 }
                 None => {
                     net_icon.set(Icon::WifiOff);
+                    net_tag.set_text("net");
                     net_label.set_text(if st.network.wifi_enabled { "Offline" } else { "Wi-Fi off" });
                 }
             }
@@ -319,7 +408,28 @@ impl Bar {
 
         let w = bar.widget.clone();
         ctx.config.connect_changed(move |cfg| w.set_height_request(cfg.bar.height as i32));
+
+        let weak = Rc::downgrade(&bar);
+        follow_style(&bar.widget, move |w, style| {
+            let Some(bar) = weak.upgrade() else { return };
+            let inset = style.metrics().bar_inset as i32;
+            w.set_margin_top(inset);
+            w.set_margin_start(inset);
+            w.set_margin_end(inset);
+            bar.ws_dots.set(style == UiStyle::Soft);
+            for b in bar.ws_buttons.borrow().iter() {
+                bar.style_ws(b);
+            }
+            bar.window_list.set_text_only(style == UiStyle::Console);
+            bar.show_windows();
+        });
         bar
+    }
+
+    fn style_ws(&self, b: &gtk::Button) {
+        if let Some(l) = b.child() {
+            l.set_visible(!self.ws_dots.get());
+        }
     }
 
     pub fn set_workspaces(&self, ws: &[WorkspaceInfo]) {
@@ -329,11 +439,14 @@ impl Bar {
                 self.ws_box.remove(&b);
             }
             for w in ws {
-                let b = gtk::Button::builder().label(&w.name).css_classes(["mj-ws"]).build();
+                let b = gtk::Button::builder().label(&w.name).css_classes(["mj-ws", "mj-bar-item"]).build();
+                b.set_valign(gtk::Align::Center);
                 b.set_tooltip_text(Some(&format!("Workspace {}", w.name)));
+                b.update_property(&[gtk::accessible::Property::Label(&format!("Workspace {}", w.name))]);
                 let c = self.ctx.clone();
                 let n = w.index + 1;
                 b.connect_clicked(move |_| c.perform(Action::Workspace(n)));
+                self.style_ws(&b);
                 self.ws_box.append(&b);
                 buttons.push(b);
             }
@@ -343,28 +456,67 @@ impl Bar {
                 if on { b.add_css_class(class) } else { b.remove_css_class(class) }
             }
         }
+        drop(buttons);
+        let focused = ws.iter().find(|w| w.focused).map(|w| w.index);
+        if self.focused_ws.replace(focused) != focused {
+            self.show_windows();
+        }
     }
 
-    pub fn set_title(&self, title: &str) {
-        self.title.set_text(title);
+    pub fn set_windows(&self, windows: Vec<WindowInfo>) {
+        *self.windows.borrow_mut() = windows;
+        self.show_windows();
+    }
+
+    fn show_windows(&self) {
+        let all = self.windows.borrow();
+        let here: Vec<&WindowInfo> = all.iter().filter(|w| Some(w.desktop) == self.focused_ws.get()).collect();
+        self.window_list.set(&here);
+    }
+
+    pub fn set_origin(&self, x: i32, y: i32) {
+        self.origin.set((x, y));
+    }
+
+    pub fn toggle_switcher(&self) {
+        self.control.popdown();
+        self.history.popdown();
+        self.shortcuts.popdown();
+        self.switcher.toggle(&self.windows.borrow());
     }
 
     pub fn toggle_control(&self) {
         self.history.popdown();
+        self.shortcuts.popdown();
+        self.switcher.popdown();
         if self.control.is_active() { self.control.popdown() } else { self.control.popup() }
     }
 
     pub fn toggle_history(&self) {
         self.control.popdown();
+        self.shortcuts.popdown();
+        self.switcher.popdown();
         if self.history.is_active() { self.history.popdown() } else { self.history.popup() }
     }
 
+    pub fn toggle_shortcuts(&self) {
+        self.control.popdown();
+        self.history.popdown();
+        self.switcher.popdown();
+        if self.shortcuts.is_active() { self.shortcuts.popdown() } else { self.shortcuts.popup() }
+    }
+
     pub fn popovers(&self) -> Vec<gtk::Popover> {
-        [&self.control, &self.history].into_iter().filter_map(|b| b.popover()).collect()
+        let mut v: Vec<gtk::Popover> =
+            [&self.control, &self.history, &self.shortcuts].into_iter().filter_map(|b| b.popover()).collect();
+        v.push(self.switcher.popover().clone());
+        v
     }
 
     pub fn popdown(&self) {
         self.control.popdown();
         self.history.popdown();
+        self.shortcuts.popdown();
+        self.switcher.popdown();
     }
 }

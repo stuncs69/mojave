@@ -1,9 +1,9 @@
 use std::sync::{Arc, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mojave_core::notify::{NewNotification, Urgency};
 use mojave_core::system::{BatteryInfo, BatteryState};
-use mojave_platform::{Platform, SessionAction};
+use mojave_platform::SessionAction;
 use tokio::time::sleep;
 
 use crate::daemon::{Daemon, offload};
@@ -11,6 +11,9 @@ use crate::daemon::{Daemon, offload};
 const BATTERY_POLL: Duration = Duration::from_secs(60);
 const IDLE_POLL: Duration = Duration::from_secs(10);
 const IDLE_UNSUPPORTED_POLL: Duration = Duration::from_secs(60);
+const IDLE_LOCK_FAILURES_REPORTED: u32 = 3;
+#[cfg(target_os = "freebsd")]
+const OWN_SUSPEND_WINDOW: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
@@ -90,9 +93,37 @@ pub fn idle_baseline(raw: Duration, offset: Duration, inhibited: bool) -> (Durat
     }
 }
 
-fn lock_and_suspend(platform: &Platform) -> mojave_platform::Result<()> {
-    platform.power.session(SessionAction::Lock)?;
-    platform.power.session(SessionAction::Suspend)
+impl Daemon {
+    pub fn suspend_locked(&self) -> impl FnOnce() -> mojave_platform::Result<()> + Send + 'static {
+        let (p, mark) = (self.platform.clone(), self.own_suspend.clone());
+        move || {
+            let set = |t| *mark.lock().unwrap_or_else(PoisonError::into_inner) = t;
+            set(Some(Instant::now()));
+            let result = p.power.session(SessionAction::Suspend);
+            if result.is_err() {
+                set(None);
+            }
+            result
+        }
+    }
+
+    #[cfg(target_os = "freebsd")]
+    pub fn take_own_suspend(&self) -> bool {
+        let mut mark = self.own_suspend.lock().unwrap_or_else(PoisonError::into_inner);
+        mark.take().is_some_and(|t| t.elapsed() < OWN_SUSPEND_WINDOW)
+    }
+
+    pub fn report_failure(&self, summary: &str, body: String) {
+        eprintln!("mojaved: {summary}: {body}");
+        self.notify(NewNotification {
+            app: "Power".into(),
+            summary: summary.into(),
+            body,
+            urgency: Urgency::Critical,
+            icon: Some("warning".into()),
+            ..Default::default()
+        });
+    }
 }
 
 fn low_body(battery: &BatteryInfo) -> String {
@@ -104,7 +135,7 @@ fn low_body(battery: &BatteryInfo) -> String {
     body
 }
 
-fn warn(daemon: &Daemon, level: Level, battery: &BatteryInfo, replaces: Option<u32>) -> u32 {
+fn warn(daemon: &Arc<Daemon>, level: Level, battery: &BatteryInfo, replaces: Option<u32>) -> u32 {
     let mut n = NewNotification {
         app: "Power".into(),
         urgency: Urgency::Critical,
@@ -122,15 +153,20 @@ fn warn(daemon: &Daemon, level: Level, battery: &BatteryInfo, replaces: Option<u
             n.summary = "Battery critically low".into();
             n.body = "Plug in now to avoid losing work.".into();
             n.actions = vec![("suspend".into(), "Suspend now".into())];
+            let weak = Arc::downgrade(daemon);
             daemon
-                .notify_with(n, |d, key| {
+                .notify_with(n, move |d, key| {
                     if key != "suspend" {
                         return;
                     }
-                    let p = d.platform.clone();
-                    tokio::task::spawn_blocking(move || {
-                        if let Err(e) = lock_and_suspend(&p) {
-                            eprintln!("mojaved: suspend: {e}");
+                    let (p, suspend, weak) = (d.platform.clone(), d.suspend_locked(), weak.clone());
+                    tokio::spawn(async move {
+                        let failure = match offload(move || p.power.session(SessionAction::Lock)).await {
+                            Err(e) => Some(format!("The screen didn't lock: {e}")),
+                            Ok(()) => offload(suspend).await.err(),
+                        };
+                        if let (Some(e), Some(d)) = (failure, weak.upgrade()) {
+                            d.report_failure("Couldn't suspend", e);
                         }
                     });
                 })
@@ -167,6 +203,7 @@ pub async fn battery(daemon: Arc<Daemon>) {
 pub async fn idle(daemon: Arc<Daemon>) {
     let mut state = Idle::Active;
     let mut reported = false;
+    let mut lock_failures = 0u32;
     let mut offset = Duration::ZERO;
     loop {
         let (lock_minutes, suspend_minutes) = {
@@ -187,23 +224,26 @@ pub async fn idle(daemon: Arc<Daemon>) {
                         continue;
                     }
                     let (next, step) = idle_step(state, idle, lock_minutes, suspend_minutes);
-                    state = next;
+                    let lock = matches!(step, IdleStep::Lock | IdleStep::Suspend { lock: true });
                     let p = daemon.platform.clone();
-                    let result = match step {
-                        IdleStep::Wait => Ok(()),
-                        IdleStep::Lock => offload(move || p.power.session(SessionAction::Lock)).await,
-                        IdleStep::Suspend { lock } => {
-                            offload(move || {
-                                if lock {
-                                    p.power.session(SessionAction::Lock)?;
-                                }
-                                p.power.session(SessionAction::Suspend)
-                            })
-                            .await
+                    if lock && let Err(e) = offload(move || p.power.session(SessionAction::Lock)).await {
+                        lock_failures = lock_failures.saturating_add(1);
+                        if lock_failures == 1 {
+                            eprintln!("mojaved: idle lock: {e}");
                         }
-                    };
-                    if let Err(e) = result {
-                        eprintln!("mojaved: idle {step:?}: {e}");
+                        if lock_failures == IDLE_LOCK_FAILURES_REPORTED {
+                            daemon.report_failure("Couldn't lock the screen automatically", e);
+                        }
+                    } else {
+                        if lock {
+                            lock_failures = 0;
+                        }
+                        state = next;
+                        if matches!(step, IdleStep::Suspend { .. })
+                            && let Err(e) = offload(daemon.suspend_locked()).await
+                        {
+                            eprintln!("mojaved: idle suspend: {e}");
+                        }
                     }
                 }
                 Ok(None) => {

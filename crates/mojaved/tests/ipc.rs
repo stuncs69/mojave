@@ -33,7 +33,8 @@ impl Daemon {
 
     fn spawn(dir: PathBuf, socket: PathBuf, config: PathBuf) -> Self {
         let (control, rx) = mpsc::channel(1);
-        let options = Options { socket: socket.clone(), config: config.clone(), platform: Platform::mock() };
+        let options =
+            Options { socket: socket.clone(), config: config.clone(), platform: Platform::mock(), autostart: false };
         let thread = std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
             rt.block_on(run(options, rx))

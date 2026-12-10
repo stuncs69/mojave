@@ -19,3 +19,4 @@ mojave-monitor.workspace = true
 mojave-greet.workspace = true
 gtk.workspace = true
 async-channel.workspace = true
+libc.workspace = true

@@ -2,10 +2,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use mojave_platform::{SessionAction, screenlock};
 use zbus::message::Header;
 use zbus::{Connection, interface};
 
-use crate::daemon::Daemon;
+use crate::daemon::{Daemon, offload};
 use crate::tray::bus;
 
 const NAME: &str = "org.freedesktop.ScreenSaver";
@@ -42,8 +43,13 @@ impl ScreenSaver {
         self.daemon.inhibitors.lock().unwrap_or_else(PoisonError::into_inner).remove(&cookie);
     }
 
+    async fn lock(&self) -> zbus::fdo::Result<()> {
+        let p = self.daemon.platform.clone();
+        offload(move || p.power.session(SessionAction::Lock)).await.map_err(zbus::fdo::Error::Failed)
+    }
+
     fn get_active(&self) -> bool {
-        false
+        screenlock::active()
     }
 
     fn simulate_user_activity(&self) {}

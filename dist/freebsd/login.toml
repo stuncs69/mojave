@@ -6,3 +6,7 @@ greeter = ["/usr/local/bin/mojave-greet"]
 greeter_user = "_mojave"
 pam_service = "mojave"
 autologin_command = ["/usr/local/bin/mojave-session"]
+# Look of the login screen: modern, classic, soft or console. The greeter has no user
+# config, so it takes its style from here; each user's lock screen follows their own
+# appearance.style instead.
+style = "modern"

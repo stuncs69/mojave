@@ -1,0 +1,4 @@
+#
+# Mojave lock screen: password check done by mojave-login (root) for the session user
+#
+auth		include		system

@@ -4,14 +4,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::rng::Rng;
 use mojave_core::system::{
-    AppEntry, AudioState, BatteryInfo, BatteryState, DiskInfo, HostInfo, Link, LinkKind, NetworkState, ProcessInfo,
-    SystemSample, WifiNetwork, WorkspaceInfo,
+    AppEntry, AudioOutput, AudioState, BatteryInfo, BatteryState, DiskInfo, HostInfo, Link, LinkKind, NetworkState,
+    ProcessInfo, SystemSample, WifiNetwork, WifiSecurity, WindowInfo, WorkspaceInfo,
 };
+use mojave_core::system::{Geometry, OutputInfo, OutputMode, PointerDevice, PointerFeatures, Resolution};
 
+use crate::media::Volume;
+use crate::mime_apps::Defaults;
 use crate::{
     Apps, Audio, Display, Network, Platform, PlatformError, Power, Result, SessionAction, Signal, SystemMonitor,
     WindowManager,
 };
+use crate::{DefaultApps, Media};
+use crate::{Input, layout};
 
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
@@ -102,8 +107,20 @@ const PROCESSES: &[Proc] = &[
     Proc { pid: 1810, name: "cargo", user: "tim", base_cpu: 0.0, memory: 210 * MIB, command: "cargo build --release" },
 ];
 
-const NETWORKS: &[(&str, u8, bool)] =
-    &[("mojave-lab", 74, true), ("guest-5g", 58, false), ("print-shop", 41, true), ("cafe-annex", 23, true)];
+const NETWORKS: &[(&str, u8, WifiSecurity)] = &[
+    ("mojave-lab", 74, WifiSecurity::PskSae),
+    ("guest-5g", 58, WifiSecurity::Open),
+    ("print-shop", 41, WifiSecurity::Psk),
+    ("library", 36, WifiSecurity::Owe),
+    ("campus", 30, WifiSecurity::Enterprise),
+    ("cafe-annex", 23, WifiSecurity::Sae),
+    ("attic", 12, WifiSecurity::Wep),
+];
+
+const STALE: &str = "wrong";
+
+const SOUND_OUTPUTS: [(&str, &str); 3] =
+    [("pcm0", "Realtek ALC257 Speakers"), ("pcm1", "HDMI · LG UltraFine"), ("pcm2", "Jabra Evolve2 USB Headset")];
 
 const PNG_1X1: &[u8] = &[
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
@@ -124,13 +141,16 @@ struct State {
     charging: bool,
     volume: f32,
     muted: bool,
+    output: usize,
     brightness: f32,
     wifi: bool,
     ssid: Option<String>,
-    saved: Vec<String>,
+    saved: Vec<(String, Option<String>)>,
     profile: PowerProfile,
     killed: Vec<u32>,
     focused_ws: u32,
+    window_focus: Vec<u64>,
+    outputs: Vec<OutputInfo>,
 }
 
 #[derive(Clone)]
@@ -150,13 +170,19 @@ impl Mock {
             charging: false,
             volume: 0.62,
             muted: false,
+            output: 0,
             brightness: 0.7,
             wifi: true,
             ssid: Some(NETWORKS[0].0.into()),
-            saved: vec![NETWORKS[0].0.into()],
+            saved: vec![
+                (NETWORKS[0].0.into(), Some("correct horse".into())),
+                ("cafe-annex".into(), Some(STALE.into())),
+            ],
             profile: PowerProfile::Balanced,
             killed: Vec::new(),
             focused_ws: 0,
+            window_focus: MOCK_WINDOWS.iter().map(|w| w.0).collect(),
+            outputs: mock_outputs(),
         })))
     }
 
@@ -175,8 +201,33 @@ pub fn platform() -> Platform {
         display: Arc::new(m.clone()),
         network: Arc::new(m.clone()),
         wm: Arc::new(m.clone()),
-        apps: Arc::new(m),
+        apps: Arc::new(m.clone()),
+        input: Arc::new(m),
+        media: Arc::new(MockMedia::default()),
+        default_apps: Arc::new(MockDefaultApps::default()),
     }
+}
+
+fn mock_outputs() -> Vec<OutputInfo> {
+    let output = |name: &str, primary: bool, x: Option<i32>, sizes: &[(u32, u32)]| {
+        let modes: Vec<OutputMode> = sizes
+            .iter()
+            .enumerate()
+            .map(|(i, &(width, height))| OutputMode {
+                size: Resolution { width, height },
+                current: i == 0,
+                preferred: i == 0,
+            })
+            .collect();
+        let (width, height) = sizes.first().copied().unwrap_or_default();
+        let geometry = x.map(|x| Geometry { x, y: 0, width, height });
+        OutputInfo { name: name.into(), connected: !sizes.is_empty(), primary, geometry, modes }
+    };
+    vec![
+        output("eDP-1", true, Some(0), &[(1920, 1080), (1680, 1050), (1600, 900), (1280, 720)]),
+        output("DP-1", false, None, &[]),
+        output("HDMI-1", false, Some(1920), &[(2560, 1440), (1920, 1080), (1680, 1050), (1280, 720), (1024, 768)]),
+    ]
 }
 
 impl SystemMonitor for Mock {
@@ -329,7 +380,8 @@ impl Power for Mock {
 impl Audio for Mock {
     fn state(&self) -> AudioState {
         let s = self.lock();
-        AudioState { volume: s.volume, muted: s.muted, device: "Realtek ALC257 (pcm0)".into() }
+        let (id, name) = SOUND_OUTPUTS[s.output];
+        AudioState { volume: s.volume, muted: s.muted, device: format!("{name} ({id})") }
     }
 
     fn set_volume(&self, volume: f32) -> Result<()> {
@@ -339,6 +391,24 @@ impl Audio for Mock {
 
     fn set_muted(&self, muted: bool) -> Result<()> {
         self.lock().muted = muted;
+        Ok(())
+    }
+
+    fn outputs(&self) -> Result<Vec<AudioOutput>> {
+        let current = self.lock().output;
+        Ok(SOUND_OUTPUTS
+            .iter()
+            .enumerate()
+            .map(|(i, (id, name))| AudioOutput { id: (*id).into(), name: (*name).into(), default: i == current })
+            .collect())
+    }
+
+    fn set_output(&self, id: &str) -> Result<()> {
+        let i = SOUND_OUTPUTS
+            .iter()
+            .position(|(o, _)| *o == id)
+            .ok_or_else(|| PlatformError::Command(format!("{id} is not a sound device")))?;
+        self.lock().output = i;
         Ok(())
     }
 }
@@ -359,6 +429,37 @@ impl Display for Mock {
 
     fn screenshot(&self, _mode: ScreenshotMode, path: &Path) -> Result<()> {
         std::fs::write(path, PNG_1X1)?;
+        Ok(())
+    }
+
+    fn outputs(&self, _probe: bool) -> Result<Vec<OutputInfo>> {
+        Ok(self.lock().outputs.clone())
+    }
+
+    fn apply_outputs(&self, config: &mojave_core::config::Displays) -> Result<()> {
+        let mut s = self.lock();
+        let plans = layout::plan(&s.outputs, config).map_err(PlatformError::Command)?;
+        layout::simulate(&mut s.outputs, &plans);
+        Ok(())
+    }
+}
+
+impl Input for Mock {
+    fn pointers(&self) -> Result<Vec<PointerDevice>> {
+        let all = PointerFeatures {
+            tap_to_click: true,
+            natural_scrolling: true,
+            pointer_speed: true,
+            disable_while_typing: true,
+        };
+        let mouse = PointerFeatures { natural_scrolling: true, pointer_speed: true, ..Default::default() };
+        Ok(vec![
+            PointerDevice { id: 11, name: "SynPS/2 Synaptics TouchPad".into(), touchpad: true, features: all },
+            PointerDevice { id: 14, name: "Logitech USB Receiver Mouse".into(), touchpad: false, features: mouse },
+        ])
+    }
+
+    fn apply(&self, _config: &mojave_core::config::Input) -> Result<()> {
         Ok(())
     }
 }
@@ -383,12 +484,12 @@ impl Network for Mock {
         }
         NETWORKS
             .iter()
-            .map(|&(ssid, signal, secured)| WifiNetwork {
+            .map(|&(ssid, signal, security)| WifiNetwork {
                 ssid: ssid.into(),
                 signal,
-                secured,
+                security,
                 connected: s.ssid.as_deref() == Some(ssid),
-                saved: s.saved.iter().any(|x| x == ssid),
+                saved: s.saved.iter().any(|x| x.0 == ssid),
             })
             .collect()
     }
@@ -407,21 +508,43 @@ impl Network for Mock {
         if !s.wifi {
             return Err(PlatformError::Command("Wi-Fi is off".into()));
         }
-        let Some(&(_, _, secured)) = NETWORKS.iter().find(|n| n.0 == ssid) else {
+        let Some(&(_, _, security)) = NETWORKS.iter().find(|n| n.0 == ssid) else {
             return Err(PlatformError::Command(format!("network `{ssid}` not in range")));
         };
         let passphrase = passphrase.filter(|p| !p.is_empty());
-        let known = s.saved.iter().any(|x| x == ssid);
-        if secured && !known && passphrase.is_none() {
-            return Err(PlatformError::Command(format!("`{ssid}` needs a password")));
+        let saved = s.saved.iter().position(|x| x.0 == ssid);
+        if saved.is_none()
+            && let Some(why) = security.unsupported()
+        {
+            return Err(PlatformError::Command(format!("`{ssid}` {why}")));
         }
-        if passphrase == Some("wrong") {
-            return Err(PlatformError::Command(format!("Couldn't join `{ssid}`. Check the password and try again.")));
+        let password = match (security.needs_password(), passphrase, saved) {
+            (false, ..) => None,
+            (true, Some(p), _) => Some(p.to_owned()),
+            (true, None, Some(i)) => s.saved[i].1.clone(),
+            (true, None, None) => return Err(PlatformError::Command(format!("`{ssid}` needs a password"))),
+        };
+        if password.as_deref() == Some(STALE) {
+            return Err(PlatformError::Command(if passphrase.is_some() {
+                format!("Couldn't join `{ssid}`. Check the password and try again.")
+            } else {
+                format!("Couldn't join `{ssid}`.")
+            }));
         }
-        if !known {
-            s.saved.push(ssid.into());
+        match saved {
+            Some(i) => s.saved[i].1 = password,
+            None => s.saved.push((ssid.into(), password)),
         }
         s.ssid = Some(ssid.into());
+        Ok(())
+    }
+
+    fn forget(&self, ssid: &str) -> Result<()> {
+        let mut s = self.lock();
+        s.saved.retain(|x| x.0 != ssid);
+        if s.ssid.as_deref() == Some(ssid) {
+            s.ssid = None;
+        }
         Ok(())
     }
 }
@@ -444,18 +567,60 @@ impl WindowManager for Mock {
         if index >= WORKSPACES {
             return Err(PlatformError::Command(format!("no workspace {}", index + 1)));
         }
-        self.lock().focused_ws = index;
+        let mut s = self.lock();
+        s.focused_ws = index;
+        let latest = s.window_focus.iter().position(|id| MOCK_WINDOWS.iter().any(|w| w.0 == *id && w.1 == index));
+        if let Some(i) = latest {
+            let id = s.window_focus.remove(i);
+            s.window_focus.insert(0, id);
+        }
         Ok(())
     }
 
-    fn watch(&self, _on_change: &mut dyn FnMut(Vec<WorkspaceInfo>)) -> Result<()> {
+    fn watch(&self, _on_change: &mut dyn FnMut(crate::WmEvent)) -> Result<()> {
         Err(PlatformError::Unsupported("window manager events in the simulation"))
+    }
+
+    fn windows(&self) -> Result<Vec<WindowInfo>> {
+        let s = self.lock();
+        let focused =
+            s.window_focus.first().copied().filter(|id| MOCK_WINDOWS.iter().any(|w| w.0 == *id && w.1 == s.focused_ws));
+        Ok(MOCK_WINDOWS
+            .iter()
+            .map(|&(id, desktop, title, class)| WindowInfo {
+                id,
+                desktop,
+                title: title.into(),
+                class: class.into(),
+                focused: focused == Some(id),
+                recency: s.window_focus.iter().position(|f| *f == id).unwrap_or(usize::MAX) as u32,
+            })
+            .collect())
+    }
+
+    fn focus_window(&self, id: u64) -> Result<()> {
+        let Some(&(_, desktop, ..)) = MOCK_WINDOWS.iter().find(|w| w.0 == id) else {
+            return Err(PlatformError::Command(format!("no window {id:#x}")));
+        };
+        let mut s = self.lock();
+        s.focused_ws = desktop;
+        s.window_focus.retain(|f| *f != id);
+        s.window_focus.insert(0, id);
+        Ok(())
     }
 
     fn set_border_colors(&self, _normal: &str, _focused: &str) -> Result<()> {
         Ok(())
     }
 }
+
+const MOCK_WINDOWS: [(u64, u32, &str, &str); 5] = [
+    (0x0140_0003, 0, "mojave — ~/src/mojave", "XTerm"),
+    (0x0160_0021, 0, "Mojave Adaptive — Mozilla Firefox", "firefox"),
+    (0x0180_0004, 1, "Files — Documents", "mojave-files"),
+    (0x01a0_0012, 1, "notes.md — Visual Studio Code", "Code"),
+    (0x01c0_0007, 2, "Untitled.xcf — GIMP", "Gimp"),
+];
 
 impl Apps for Mock {
     fn applications(&self) -> Vec<AppEntry> {
@@ -476,6 +641,7 @@ impl Apps for Mock {
             keywords: kw.iter().map(|s| (*s).into()).collect(),
             categories: Vec::new(),
             terminal: false,
+            mime_types: Vec::new(),
         })
         .collect()
     }
@@ -486,6 +652,113 @@ impl Apps for Mock {
 
     fn open(&self, _target: &Path) -> Result<()> {
         Err(PlatformError::Unsupported("opening files in the simulation"))
+    }
+}
+
+pub struct MockMedia(Mutex<Vec<Volume>>);
+
+impl Default for MockMedia {
+    fn default() -> Self {
+        let root = std::env::temp_dir().join("mojave-preview-media");
+        let volume = |key: &str, label: &str, device: &str, fstype: Option<&str>| Volume {
+            path: root.join(key),
+            label: label.into(),
+            device: Some(device.into()),
+            fstype: fstype.map(Into::into),
+            mounted: fstype.is_some(),
+        };
+        MockMedia(Mutex::new(vec![
+            volume("SANDISK", "SANDISK", "da0s1", Some("msdosfs")),
+            volume("da1p1", "32 GB volume", "da1p1", None),
+        ]))
+    }
+}
+
+impl Media for MockMedia {
+    fn volumes(&self) -> Result<Vec<Volume>> {
+        let volumes = self.0.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for v in &volumes {
+            if !v.path.is_dir() {
+                std::fs::create_dir_all(v.path.join("Photos"))?;
+                std::fs::write(v.path.join("README.txt"), "A simulated USB stick.\n")?;
+            }
+        }
+        Ok(volumes)
+    }
+
+    fn eject(&self, volume: &Volume) -> Result<()> {
+        let mut volumes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let v = volumes
+            .iter_mut()
+            .find(|v| v.path == volume.path)
+            .ok_or(PlatformError::Command("no such volume".into()))?;
+        v.mounted = false;
+        Ok(())
+    }
+}
+
+pub struct MockDefaultApps(Mutex<Defaults>);
+
+const BROWSER: &[&str] = &["text/html", "application/xhtml+xml", "x-scheme-handler/http", "x-scheme-handler/https"];
+const IMAGES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/tiff"];
+const VIDEO: &[&str] = &["video/mp4", "video/x-matroska", "video/webm", "video/mpeg", "video/quicktime"];
+const AUDIO: &[&str] = &["audio/mpeg", "audio/flac", "audio/ogg", "audio/mp4"];
+
+impl Default for MockDefaultApps {
+    fn default() -> Self {
+        let defaults = [
+            ("text/html", "firefox.desktop"),
+            ("x-scheme-handler/http", "firefox.desktop"),
+            ("x-scheme-handler/https", "firefox.desktop"),
+            ("inode/directory", "org.mojave.Files.desktop"),
+            ("application/pdf", "org.pwmt.zathura.desktop"),
+            ("video/mp4", "mpv.desktop"),
+            ("text/plain", "gedit-legacy.desktop"),
+        ];
+        MockDefaultApps(Mutex::new(defaults.into_iter().map(|(m, a)| (m.into(), vec![a.into()])).collect()))
+    }
+}
+
+impl DefaultApps for MockDefaultApps {
+    fn handlers(&self) -> Vec<AppEntry> {
+        let app = |id: &str, name: &str, categories: &[&str], mimes: &[&[&str]]| AppEntry {
+            id: format!("{id}.desktop"),
+            name: name.into(),
+            exec: id.rsplit('.').next().unwrap_or(id).to_lowercase(),
+            categories: categories.iter().map(|s| (*s).into()).collect(),
+            mime_types: mimes.iter().flat_map(|m| m.iter()).map(|s| (*s).into()).collect(),
+            ..AppEntry::default()
+        };
+        vec![
+            app("alacritty", "Alacritty", &["System", "TerminalEmulator"], &[]),
+            app("chromium-browser", "Chromium", &["Network", "WebBrowser"], &[BROWSER, &["application/pdf"]]),
+            app("org.mojave.Files", "Files", &["System", "FileManager"], &[&["inode/directory"]]),
+            app("firefox", "Firefox", &["Network", "WebBrowser"], &[BROWSER, &["application/pdf"]]),
+            app("feh", "feh", &["Graphics", "Viewer"], &[IMAGES]),
+            app("gimp", "GIMP", &["Graphics"], &[IMAGES, &["image/svg+xml"]]),
+            app("mousepad", "Mousepad", &["Utility", "TextEditor"], &[&["text/plain", "text/markdown"]]),
+            app("mpv", "mpv", &["AudioVideo"], &[VIDEO, AUDIO]),
+            app("pcmanfm", "PCManFM", &["System", "FileManager"], &[&["inode/directory"]]),
+            app("thunderbird", "Thunderbird", &["Network", "Email"], &[&["x-scheme-handler/mailto", "message/rfc822"]]),
+            app("vlc", "VLC media player", &["AudioVideo"], &[VIDEO, AUDIO]),
+            app("xterm", "XTerm", &["System", "TerminalEmulator"], &[]),
+            app("org.pwmt.zathura", "Zathura", &["Office", "Viewer"], &[&["application/pdf"]]),
+        ]
+    }
+
+    fn defaults(&self) -> Result<Defaults> {
+        Ok(self.0.lock().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    fn set_defaults(&self, changes: &[(&str, Option<&str>)]) -> Result<()> {
+        let mut defaults = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        for (mime, app) in changes {
+            match app {
+                Some(app) => defaults.insert((*mime).into(), vec![(*app).into()]),
+                None => defaults.remove(*mime),
+            };
+        }
+        Ok(())
     }
 }
 
@@ -518,6 +791,22 @@ mod tests {
         assert!(p.network.scan().iter().any(|n| n.ssid == "print-shop" && n.saved && n.connected));
         p.network.connect("mojave-lab", None).unwrap();
         p.network.connect("print-shop", None).unwrap();
+    }
+
+    #[test]
+    fn stale_saved_password_survives_failed_retries() {
+        let p = platform();
+        let err = |r: Result<()>| r.unwrap_err().to_string();
+        assert!(err(p.network.connect("cafe-annex", None)).ends_with("Couldn't join `cafe-annex`."));
+        p.network.connect("cafe-annex", Some("new secret")).unwrap();
+        assert!(err(p.network.connect("cafe-annex", Some(STALE))).contains("Check the password"));
+        p.network.connect("mojave-lab", None).unwrap();
+        p.network.connect("cafe-annex", None).unwrap();
+        p.network.forget("cafe-annex").unwrap();
+        assert!(p.network.state().link.is_none());
+        assert!(err(p.network.connect("cafe-annex", None)).contains("needs a password"));
+        assert!(err(p.network.connect("attic", Some("12345678"))).contains("WEP"));
+        p.network.connect("library", None).unwrap();
     }
 
     #[test]
@@ -567,5 +856,30 @@ mod tests {
         p.system.signal(1622, Signal::Terminate).unwrap();
         assert!(p.system.processes(100).iter().all(|q| q.pid != 1622));
         assert!(p.system.signal(1622, Signal::Kill).is_err());
+    }
+
+    #[test]
+    fn display_layout_applies_and_refuses_all_off() {
+        use mojave_core::config::{Displays, OutputConfig, Placement};
+        let p = platform();
+        let mut d = Displays::default();
+        d.outputs
+            .insert("HDMI-1".into(), OutputConfig { placement: Placement::Left, primary: true, ..Default::default() });
+        d.outputs.insert(
+            "eDP-1".into(),
+            OutputConfig { mode: Some(Resolution { width: 1280, height: 720 }), ..Default::default() },
+        );
+        p.display.apply_outputs(&d).unwrap();
+        let outs = p.display.outputs(false).unwrap();
+        let geo = |n: &str| outs.iter().find(|o| o.name == n).unwrap().geometry.map(|g| (g.x, g.width, g.height));
+        assert_eq!(geo("HDMI-1"), Some((0, 2560, 1440)));
+        assert_eq!(geo("eDP-1"), Some((2560, 1280, 720)));
+        assert!(outs.iter().any(|o| o.name == "HDMI-1" && o.primary));
+
+        for c in d.outputs.values_mut() {
+            c.enabled = false;
+        }
+        assert!(p.display.apply_outputs(&d).is_err());
+        assert_eq!(p.display.outputs(false).unwrap(), outs);
     }
 }

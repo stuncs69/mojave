@@ -14,6 +14,7 @@ const PAM_ERROR_MSG: c_int = 3;
 const PAM_TEXT_INFO: c_int = 4;
 const PAM_ESTABLISH_CRED: c_int = 0x1;
 const PAM_DELETE_CRED: c_int = 0x2;
+const PAM_REFRESH_CRED: c_int = 0x8;
 const PAM_CHANGE_EXPIRED_AUTHTOK: c_int = 0x4;
 const PAM_USER: c_int = 2;
 const PAM_TTY: c_int = 3;
@@ -224,6 +225,10 @@ impl Pam {
             unsafe { libc::free(list.cast()) };
         }
         Ok(env)
+    }
+
+    pub fn refresh_credentials(&mut self) {
+        unsafe { pam_setcred(self.handle, PAM_REFRESH_CRED) };
     }
 
     pub fn close_session(&mut self) {

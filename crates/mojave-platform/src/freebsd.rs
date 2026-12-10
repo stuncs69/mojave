@@ -4,7 +4,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use mojave_core::config::{PowerProfile, ScreenshotMode};
-use mojave_core::system::{AppEntry, AudioState, BatteryInfo, Link, LinkKind, NetworkState, WifiNetwork};
+use mojave_core::system::{
+    AppEntry, AudioOutput, AudioState, BatteryInfo, Link, LinkKind, NetworkState, WifiNetwork, WifiSecurity,
+};
 
 use crate::bspwm::Bspwm;
 use crate::freebsd_parse as parse;
@@ -33,6 +35,9 @@ pub fn platform() -> Platform {
         network: Arc::new(BsdNetwork),
         wm: Arc::new(Bspwm::new()),
         apps: Arc::new(BsdApps),
+        input: Arc::new(crate::xinput::Xinput),
+        media: Arc::new(crate::media::Autofs),
+        default_apps: Arc::new(crate::mime_apps::Xdg { list: crate::mime_apps::user_list() }),
     }
 }
 
@@ -88,11 +93,7 @@ impl Power for BsdPower {
 
     fn session(&self, action: SessionAction) -> Result<()> {
         match action {
-            SessionAction::Lock => first_success(&[
-                ("xdg-screensaver", &|| cmd::run("xdg-screensaver", &["lock"])),
-                ("slock", &|| cmd::spawn_detached("slock", &[])),
-                ("xlock", &|| cmd::spawn_detached("xlock", &[])),
-            ]),
+            SessionAction::Lock => crate::screenlock::lock(),
             SessionAction::Suspend => doas(&["zzz"]).map(drop),
             SessionAction::Logout => cmd::run("bspc", &["quit"]),
             SessionAction::Reboot => doas(&["shutdown", "-r", "now"]).map(drop),
@@ -145,6 +146,17 @@ impl Audio for BsdAudio {
     fn set_muted(&self, muted: bool) -> Result<()> {
         cmd::run("mixer", &[if muted { "vol.mute=1" } else { "vol.mute=0" }])?;
         self.update(|s| s.muted = muted);
+        Ok(())
+    }
+
+    fn outputs(&self) -> Result<Vec<AudioOutput>> {
+        Ok(parse::sndstat_outputs(&std::fs::read_to_string("/dev/sndstat")?))
+    }
+
+    fn set_output(&self, id: &str) -> Result<()> {
+        let unit = parse::pcm_unit(id).ok_or_else(|| PlatformError::Command(format!("{id} is not a sound device")))?;
+        doas(&["sysctl", &format!("hw.snd.default_unit={unit}")])?;
+        *self.cache.lock().unwrap_or_else(|e| e.into_inner()) = None;
         Ok(())
     }
 }
@@ -212,6 +224,14 @@ impl Display for BsdDisplay {
     fn idle_time(&self) -> Option<Duration> {
         x11::idle_time()
     }
+
+    fn outputs(&self, probe: bool) -> Result<Vec<mojave_core::system::OutputInfo>> {
+        crate::xrandr::outputs(probe)
+    }
+
+    fn apply_outputs(&self, config: &mojave_core::config::Displays) -> Result<()> {
+        crate::xrandr::apply(config)
+    }
 }
 
 struct BsdNetwork;
@@ -253,25 +273,19 @@ impl BsdNetwork {
         }
     }
 
-    fn set_psk(iface: &str, id: &str, psk: &str) -> Result<()> {
-        let out = wpa_ctrl::request(iface, &format!("SET_NETWORK {id} psk {psk}"))?;
-        if out.trim() == "OK" {
-            Ok(())
-        } else {
-            Err(PlatformError::Command(format!("wpa_supplicant set_network psk: {}", out.trim())))
-        }
-    }
-
-    fn add_network(wlan: &str, ssid: &str, psk: Option<&str>) -> Result<String> {
+    fn add_network(wlan: &str, fields: &[(&str, String)]) -> Result<String> {
         let id = Self::wpa_cli(wlan, &["add_network"])?.lines().last().unwrap_or_default().trim().to_owned();
         if id.parse::<u32>().is_err() {
             return Err(PlatformError::Command(format!("wpa_cli add_network: {id}")));
         }
-        let configured =
-            Self::wpa_ok(wlan, &["set_network", &id, "ssid", &parse::ssid_hex(ssid)]).and_then(|()| match psk {
-                Some(psk) => Self::set_psk(wlan, &id, psk),
-                None => Self::wpa_ok(wlan, &["set_network", &id, "key_mgmt", "NONE"]),
-            });
+        let configured = fields.iter().try_for_each(|(name, value)| {
+            let out = wpa_ctrl::request(wlan, &format!("SET_NETWORK {id} {name} {value}"))?;
+            if out.trim() == "OK" {
+                Ok(())
+            } else {
+                Err(PlatformError::Command(format!("wpa_supplicant set_network {name}: {}", out.trim())))
+            }
+        });
         match configured {
             Ok(()) => Ok(id),
             Err(e) => {
@@ -281,15 +295,18 @@ impl BsdNetwork {
         }
     }
 
-    fn joined(wlan: &str) -> bool {
+    fn joined(wlan: &str, id: &str) -> bool {
         let deadline = Instant::now() + JOIN_TIMEOUT;
         loop {
             thread::sleep(JOIN_POLL);
-            let status = Self::wpa_cli(wlan, &["status"]).ok();
-            if status.as_deref().and_then(parse::wpa_state) == Some("COMPLETED") {
+            if let Ok(status) = Self::wpa_cli(wlan, &["status"])
+                && parse::status_field(&status, "wpa_state") == Some("COMPLETED")
+                && parse::status_field(&status, "id") == Some(id)
+            {
                 return true;
             }
-            if Instant::now() >= deadline {
+            let rejected = Self::wpa_cli(wlan, &["list_networks"]).is_ok_and(|t| parse::temp_disabled(&t, id));
+            if rejected || Instant::now() >= deadline {
                 return false;
             }
         }
@@ -364,43 +381,54 @@ impl Network for BsdNetwork {
                 parse::psk_arg(p).ok_or_else(|| PlatformError::Command("Wi-Fi passwords are 8 to 63 characters".into()))
             })
             .transpose()?;
-        let saved = Self::wpa_cli(&wlan, &["list_networks"])?;
-        let (id, added) = match parse::network_id(&saved, ssid) {
-            Some(id) => {
-                let id = id.to_string();
-                if let Some(psk) = &psk {
-                    Self::set_psk(&wlan, &id, psk)?;
-                }
-                (id, false)
-            }
-            None => {
-                let secured = Self::wpa_cli(&wlan, &["scan_results"])
-                    .map(|t| parse::scan_results(&t, None))
-                    .unwrap_or_default()
-                    .into_iter()
-                    .any(|n| n.ssid == ssid && n.secured);
-                if secured && psk.is_none() {
-                    return Err(PlatformError::Command(format!("`{ssid}` needs a password")));
-                }
-                (Self::add_network(&wlan, ssid, psk.as_deref())?, true)
+        let old = parse::network_ids(&Self::wpa_cli(&wlan, &["list_networks"])?, ssid);
+        let (id, fresh) = match old.first() {
+            Some(id) if psk.is_none() => (id.clone(), false),
+            _ => {
+                let fallback = if psk.is_some() { WifiSecurity::Psk } else { WifiSecurity::Open };
+                let security = Self::wpa_cli(&wlan, &["scan_results"])
+                    .ok()
+                    .and_then(|t| parse::scan_results(&t, None).into_iter().find(|n| n.ssid == ssid))
+                    .map_or(fallback, |n| n.security);
+                let caps = Self::wpa_cli(&wlan, &["get_capability", "key_mgmt"]).unwrap_or_default();
+                let fields =
+                    parse::network_fields(ssid, security, psk.as_deref(), &caps).map_err(PlatformError::Command)?;
+                (Self::add_network(&wlan, &fields)?, true)
             }
         };
         let selected = Self::wpa_ok(&wlan, &["select_network", &id]);
-        if selected.is_ok() && Self::joined(&wlan) {
-            let _ = Self::wpa_ok(&wlan, &["enable_network", "all"]);
+        let joined = selected.is_ok() && Self::joined(&wlan, &id);
+        let stale: &[String] = match (joined, fresh) {
+            (true, true) => &old,
+            (false, true) => std::slice::from_ref(&id),
+            (_, false) => &[],
+        };
+        for s in stale {
+            let _ = Self::wpa_ok(&wlan, &["remove_network", s]);
+        }
+        let _ = Self::wpa_ok(&wlan, &["enable_network", "all"]);
+        if joined {
             let _ = Self::wpa_ok(&wlan, &["save_config"]);
             return Ok(());
         }
-        if added {
-            let _ = Self::wpa_ok(&wlan, &["remove_network", &id]);
-        }
-        let _ = Self::wpa_ok(&wlan, &["enable_network", "all"]);
         selected?;
         Err(PlatformError::Command(if psk.is_some() {
             format!("Couldn't join `{ssid}`. Check the password and try again.")
         } else {
             format!("Couldn't join `{ssid}`.")
         }))
+    }
+
+    fn forget(&self, ssid: &str) -> Result<()> {
+        let wlan = Self::wlan_name();
+        let ids = parse::network_ids(&Self::wpa_cli(&wlan, &["list_networks"])?, ssid);
+        if ids.is_empty() {
+            return Ok(());
+        }
+        for id in &ids {
+            Self::wpa_ok(&wlan, &["remove_network", id])?;
+        }
+        Self::wpa_ok(&wlan, &["save_config"])
     }
 }
 

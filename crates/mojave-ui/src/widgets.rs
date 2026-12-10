@@ -2,9 +2,174 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use gtk::glib;
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 
 use crate::icons::{Icon, IconView};
+
+type StyleFn = Rc<dyn Fn(&gtk::Widget, UiStyle)>;
+type Follower = (glib::WeakRef<gtk::Widget>, StyleFn);
+
+thread_local! {
+    static STYLE: Cell<UiStyle> = const { Cell::new(UiStyle::Modern) };
+    static FOLLOWERS: RefCell<(Vec<Follower>, usize)> = const { RefCell::new((Vec::new(), 64)) };
+}
+
+pub fn current_style() -> UiStyle {
+    STYLE.get()
+}
+
+pub fn follow_style<W: IsA<gtk::Widget>>(w: &W, f: impl Fn(&W, UiStyle) + 'static) {
+    f(w, current_style());
+    let f: StyleFn = Rc::new(move |w, s| {
+        if let Some(w) = w.downcast_ref::<W>() {
+            f(w, s);
+        }
+    });
+    FOLLOWERS.with_borrow_mut(|(list, prune_at)| {
+        if list.len() >= *prune_at {
+            list.retain(|(w, _)| w.upgrade().is_some());
+            *prune_at = (list.len() * 2).max(64);
+        }
+        list.push((w.upcast_ref::<gtk::Widget>().downgrade(), f));
+    });
+}
+
+pub(crate) fn style_changed(style: UiStyle) {
+    STYLE.set(style);
+    let live: Vec<_> = FOLLOWERS.with_borrow_mut(|(list, _)| {
+        list.retain(|(w, _)| w.upgrade().is_some());
+        list.iter().filter_map(|(w, f)| Some((w.upgrade()?, f.clone()))).collect()
+    });
+    for (w, f) in live {
+        f(&w, style);
+    }
+}
+
+const SWITCH_ON: &str = "[ on  ]";
+const SWITCH_OFF: &str = "[ off ]";
+
+fn text_toggle(real: &impl IsA<glib::Object>, on: String, off: String) -> gtk::ToggleButton {
+    let t = gtk::ToggleButton::builder()
+        .css_classes(["mj-text-toggle", "flat"])
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Start)
+        .visible(false)
+        .build();
+    t.connect_active_notify(move |t| {
+        let active = t.is_active();
+        t.set_label(if active { &on } else { &off });
+        if active { t.add_css_class("mj-on") } else { t.remove_css_class("mj-on") }
+    });
+    real.bind_property("active", &t, "active").bidirectional().sync_create().build();
+    t.notify("active");
+    t
+}
+
+#[derive(Clone)]
+pub struct Switch {
+    pub widget: gtk::Box,
+    pub switch: gtk::Switch,
+    updating: Rc<Cell<bool>>,
+}
+
+impl Switch {
+    pub fn new() -> Self {
+        let widget = hbox(0);
+        widget.add_css_class("mj-switch");
+        widget.set_valign(gtk::Align::Center);
+        let switch = gtk::Switch::builder().valign(gtk::Align::Center).build();
+        let text = text_toggle(&switch, SWITCH_ON.into(), SWITCH_OFF.into());
+        widget.append(&switch);
+        widget.append(&text);
+        let (s, t) = (switch.clone(), text.clone());
+        follow_style(&widget, move |_, style| {
+            s.set_visible(style != UiStyle::Console);
+            t.set_visible(style == UiStyle::Console);
+        });
+        Self { widget, switch, updating: Rc::new(Cell::new(false)) }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.switch.is_active()
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.updating.set(true);
+        self.switch.set_active(active);
+        self.updating.set(false);
+    }
+
+    pub fn set_accessible_label(&self, label: &str) {
+        for w in [self.switch.upcast_ref::<gtk::Widget>(), &self.widget.last_child().expect("text toggle")] {
+            w.update_property(&[gtk::accessible::Property::Label(label)]);
+        }
+    }
+
+    pub fn connect_toggled(&self, f: impl Fn(bool) + 'static) {
+        let updating = self.updating.clone();
+        self.switch.connect_active_notify(move |s| {
+            if !updating.get() {
+                f(s.is_active());
+            }
+        });
+    }
+}
+
+impl Default for Switch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[derive(Clone)]
+pub struct Check {
+    pub widget: gtk::Box,
+    pub check: gtk::CheckButton,
+    updating: Rc<Cell<bool>>,
+}
+
+impl Check {
+    pub fn new(label: &str) -> Self {
+        let widget = hbox(0);
+        widget.add_css_class("mj-check");
+        widget.set_valign(gtk::Align::Center);
+        let check = gtk::CheckButton::new();
+        if !label.is_empty() {
+            check.set_label(Some(label));
+        }
+        let sep = if label.is_empty() { "" } else { " " };
+        let text = text_toggle(&check, format!("[x]{sep}{label}"), format!("[ ]{sep}{label}"));
+        widget.append(&check);
+        widget.append(&text);
+        let (c, t) = (check.clone(), text.clone());
+        follow_style(&widget, move |_, style| {
+            c.set_visible(style != UiStyle::Console);
+            t.set_visible(style == UiStyle::Console);
+        });
+        Self { widget, check, updating: Rc::new(Cell::new(false)) }
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.check.is_active()
+    }
+
+    pub fn set_active(&self, active: bool) {
+        self.updating.set(true);
+        self.check.set_active(active);
+        self.updating.set(false);
+    }
+
+    pub fn connect_toggled(&self, f: impl Fn(bool) + 'static) {
+        let updating = self.updating.clone();
+        self.check.connect_toggled(move |c| {
+            if !updating.get() {
+                f(c.is_active());
+            }
+        });
+    }
+}
 
 pub fn label(text: &str, classes: &[&str]) -> gtk::Label {
     let l = gtk::Label::new(Some(text));
@@ -46,9 +211,24 @@ pub fn spacer() -> gtk::Box {
     b
 }
 
+pub fn console_text(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = label(text, classes);
+    follow_style(&l, |l, s| l.set_visible(s == UiStyle::Console));
+    l
+}
+
 pub fn icon_button(icon: Icon, tooltip: &str) -> gtk::Button {
+    let word = tooltip.split_whitespace().next().unwrap_or_default().to_lowercase();
+    icon_button_text(icon, tooltip, &word)
+}
+
+pub fn icon_button_text(icon: Icon, tooltip: &str, console: &str) -> gtk::Button {
+    let content = hbox(0);
+    content.set_halign(gtk::Align::Center);
+    content.append(&IconView::decorative(icon, 14).widget);
+    content.append(&console_text(&format!("[{console}]"), &[]));
     let b = gtk::Button::builder()
-        .child(&IconView::new(icon, 14).widget)
+        .child(&content)
         .tooltip_text(tooltip)
         .css_classes(["mj-icon-button", "flat"])
         .valign(gtk::Align::Center)
@@ -58,12 +238,28 @@ pub fn icon_button(icon: Icon, tooltip: &str) -> gtk::Button {
 }
 
 pub fn button(icon: Option<Icon>, text: &str) -> gtk::Button {
+    button_with_label(icon, text).0
+}
+
+pub fn button_with_label(icon: Option<Icon>, text: &str) -> (gtk::Button, gtk::Label) {
     let row = hbox(6);
+    row.append(&console_text("[", &["mj-bracket"]));
     if let Some(i) = icon {
-        row.append(&IconView::new(i, 14).widget);
+        row.append(&IconView::decorative(i, 14).widget);
     }
-    row.append(&gtk::Label::new(Some(text)));
-    gtk::Button::builder().child(&row).build()
+    let l = gtk::Label::new(Some(text));
+    row.append(&l);
+    row.append(&console_text("]", &["mj-bracket"]));
+    follow_style(&row, |row, s| row.set_spacing(if s == UiStyle::Console { 0 } else { 6 }));
+    (gtk::Button::builder().child(&row).build(), l)
+}
+
+pub fn nav_button(icon: Icon, text: &str) -> (gtk::Button, gtk::Label) {
+    let row = hbox(6);
+    row.append(&IconView::decorative(icon, 14).widget);
+    let l = gtk::Label::new(Some(text));
+    row.append(&l);
+    (gtk::Button::builder().child(&row).css_classes(["flat"]).build(), l)
 }
 
 pub fn toolbar() -> gtk::Box {
@@ -78,7 +274,7 @@ pub fn empty_state(icon: Icon, title: &str, hint: &str) -> gtk::Box {
     b.set_valign(gtk::Align::Center);
     b.set_halign(gtk::Align::Center);
     b.set_vexpand(true);
-    b.append(&IconView::new(icon, 28).widget);
+    b.append(&IconView::decorative(icon, 28).widget);
     let t = gtk::Label::new(Some(title));
     t.add_css_class("mj-heading");
     b.append(&t);
@@ -181,7 +377,7 @@ impl MeterRow {
         let widget = hbox(8);
         widget.add_css_class("mj-meter-row");
         if let Some(i) = icon {
-            widget.append(&IconView::new(i, 14).widget);
+            widget.append(&IconView::decorative(i, 14).widget);
         }
         let l = label(name, &["mj-dim"]);
         l.set_width_chars(7);
@@ -222,8 +418,10 @@ pub struct SliderRow {
 impl SliderRow {
     pub fn new(icon: Icon, accessible_name: &str) -> Self {
         let widget = hbox(8);
-        let icon = IconView::new(icon, 14);
+        let icon = IconView::decorative(icon, 14);
         widget.append(&icon.widget);
+        let short: String = accessible_name.chars().take(3).flat_map(char::to_lowercase).collect();
+        widget.append(&console_text(&short, &["mj-dim"]));
         let scale = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0.0, 1.0, 0.01);
         scale.set_draw_value(false);
         scale.set_hexpand(true);
@@ -268,7 +466,9 @@ pub struct ToggleTile {
 impl ToggleTile {
     pub fn new(icon: Icon, title: &str) -> Self {
         let row = hbox(9);
-        let icon = IconView::new(icon, 16);
+        let mark = console_text("[ ]", &["mj-mark"]);
+        row.append(&mark);
+        let icon = IconView::decorative(icon, 16);
         row.append(&icon.widget);
         let text = vbox(0);
         text.set_valign(gtk::Align::Center);
@@ -279,6 +479,24 @@ impl ToggleTile {
         text.append(&status);
         row.append(&text);
         let button = gtk::ToggleButton::builder().child(&row).css_classes(["mj-tile"]).hexpand(true).build();
+        let (tx, i) = (text.clone(), icon.widget.clone());
+        follow_style(&row, move |r, s| {
+            let (row_dir, text_dir) = match s {
+                UiStyle::Soft => (gtk::Orientation::Vertical, gtk::Orientation::Vertical),
+                UiStyle::Console => (gtk::Orientation::Horizontal, gtk::Orientation::Horizontal),
+                _ => (gtk::Orientation::Horizontal, gtk::Orientation::Vertical),
+            };
+            r.set_orientation(row_dir);
+            r.set_spacing(match s {
+                UiStyle::Soft => 6,
+                UiStyle::Console => 8,
+                _ => 9,
+            });
+            i.set_halign(if s == UiStyle::Soft { gtk::Align::Start } else { gtk::Align::Center });
+            tx.set_orientation(text_dir);
+            tx.set_spacing(if s == UiStyle::Console { 8 } else { 0 });
+        });
+        button.connect_active_notify(move |b| mark.set_text(if b.is_active() { "[x]" } else { "[ ]" }));
         Self { button, icon, title: t, status, updating: Rc::new(Cell::new(false)) }
     }
 
@@ -314,7 +532,8 @@ impl Segmented {
             let content = hbox(5);
             content.set_halign(gtk::Align::Center);
             if let Some(i) = icon {
-                content.append(&IconView::new(*i, 13).widget);
+                let view = if text.is_empty() { IconView::new(*i, 13) } else { IconView::decorative(*i, 13) };
+                content.append(&view.widget);
             }
             if !text.is_empty() {
                 content.append(&gtk::Label::new(Some(text)));

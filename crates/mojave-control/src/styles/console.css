@@ -1,0 +1,20 @@
+.mj-control-head {
+  min-height: 20px;
+  padding: 0 8px;
+  border: none;
+  background-color: @mj_active;
+}
+.mj-control-head .mj-heading { font-weight: normal; }
+.mj-control .mj-section { font-weight: normal; color: @mj_fg_dim; margin: 4px 0 0 0; }
+.mj-control-footer {
+  min-height: 20px;
+  padding: 0 0 0 8px;
+  border-top: 1px solid @mj_border;
+  background: none;
+}
+.mj-control-keys { padding: 2px 8px 4px 8px; color: @mj_fg_dim; }
+window.mojave button.mj-control-disclosure { min-height: 20px; padding: 0; border-radius: 0; }
+.mj-control-nets { border: none; border-radius: 0; background: none; }
+.mj-control-nets > row { min-height: 20px; padding: 0; border-radius: 0; }
+.mj-control-nets .mj-net-mark { color: @mj_accent; }
+.mj-control-error { border-radius: 0; }

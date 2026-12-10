@@ -1,4 +1,6 @@
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
 
 use mojave_core::ipc::{Event, Request, Response};
 use mojave_core::tray::{TrayItem, TrayPixmap, TrayStatus};
@@ -17,6 +19,7 @@ const DEFAULT_PATH: &str = "/StatusNotifierItem";
 const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const MENU: &str = "com.canonical.dbusmenu";
 const ICON_SIZE: i32 = 22;
+const COALESCE: Duration = Duration::from_millis(50);
 
 type RawPixmap = (i32, i32, Vec<u8>);
 
@@ -32,6 +35,7 @@ struct Entry {
 pub struct TrayState {
     entries: Mutex<Vec<Entry>>,
     conn: OnceLock<Connection>,
+    pending: Mutex<HashMap<String, bool>>,
 }
 
 impl TrayState {
@@ -41,6 +45,39 @@ impl TrayState {
 
     fn items(&self) -> Vec<TrayItem> {
         self.lock().iter().map(|e| e.item.clone()).collect()
+    }
+
+    fn pending(&self) -> MutexGuard<'_, HashMap<String, bool>> {
+        self.pending.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn mark_changed(&self, id: &str) -> bool {
+        let mut pending = self.pending();
+        match pending.get_mut(id) {
+            Some(changed) => {
+                *changed = true;
+                false
+            }
+            None => {
+                pending.insert(id.to_owned(), false);
+                true
+            }
+        }
+    }
+
+    fn begin_fetch(&self, id: &str) {
+        if let Some(changed) = self.pending().get_mut(id) {
+            *changed = false;
+        }
+    }
+
+    fn fetch_again(&self, id: &str) -> bool {
+        let mut pending = self.pending();
+        if pending.get(id) == Some(&true) {
+            return true;
+        }
+        pending.remove(id);
+        false
     }
 }
 
@@ -148,21 +185,33 @@ async fn register(conn: &Connection, daemon: &Daemon, dest: String, path: String
 }
 
 async fn refresh(conn: Connection, daemon: Arc<Daemon>, id: String) {
+    loop {
+        tokio::time::sleep(COALESCE).await;
+        daemon.tray.begin_fetch(&id);
+        update(&conn, &daemon, &id).await;
+        if !daemon.tray.fetch_again(&id) {
+            return;
+        }
+    }
+}
+
+async fn update(conn: &Connection, daemon: &Daemon, id: &str) {
     let Some((dest, path)) =
         daemon.tray.lock().iter().find(|e| e.item.id == id).map(|e| (e.dest.clone(), e.path.clone()))
     else {
         return;
     };
-    let props = fetch(&conn, &dest, &path).await;
+    let props = fetch(conn, &dest, &path).await;
     if props.is_empty() {
         return;
     }
-    let (item, menu) = build(&id, &props);
+    let (item, menu) = build(id, &props);
     let mut entries = daemon.tray.lock();
-    if let Some(entry) = entries.iter_mut().find(|e| e.item.id == id) {
+    let Some(entry) = entries.iter_mut().find(|e| e.item.id == id) else { return };
+    entry.menu = menu;
+    if entry.item != item {
         entry.item = item;
-        entry.menu = menu;
-        publish(&daemon, &entries);
+        publish(daemon, &entries);
     }
 }
 
@@ -291,7 +340,9 @@ async fn run(daemon: Arc<Daemon>) -> zbus::Result<()> {
             },
             msg = bus::next(&mut signals) => match msg {
                 Some(Ok(msg)) => {
-                    if let Some(id) = changed_item(&daemon, &msg) {
+                    if let Some(id) = changed_item(&daemon, &msg)
+                        && daemon.tray.mark_changed(&id)
+                    {
                         tokio::spawn(refresh(conn.clone(), daemon.clone(), id));
                     }
                 }
@@ -352,6 +403,7 @@ pub async fn handle(daemon: &Daemon, request: Request) -> Response {
         Request::Tray => return Response::Tray(daemon.tray.items()),
         Request::TrayActivate { id, x, y } => item_call(daemon, &id, "Activate", &(x, y)).await,
         Request::TraySecondaryActivate { id, x, y } => item_call(daemon, &id, "SecondaryActivate", &(x, y)).await,
+        Request::TrayContextMenu { id, x, y } => item_call(daemon, &id, "ContextMenu", &(x, y)).await,
         Request::TrayScroll { id, delta, vertical } => {
             item_call(daemon, &id, "Scroll", &(delta, if vertical { "vertical" } else { "horizontal" })).await
         }
@@ -431,5 +483,21 @@ mod tests {
         assert_eq!(item.icon_name.as_deref(), Some("alert"));
         assert_eq!(item.title, ":1.2/x");
         assert!(menu.is_none() && !item.has_menu);
+    }
+
+    #[test]
+    fn change_bursts_share_one_refresh() {
+        let tray = TrayState::default();
+        assert!(tray.mark_changed("a"), "the first change starts a refresh");
+        assert!(!tray.mark_changed("a"), "changes before its fetch ride along");
+        assert!(tray.mark_changed("b"), "items refresh independently");
+        tray.begin_fetch("a");
+        assert!(!tray.fetch_again("a"));
+        assert!(tray.mark_changed("a"), "a change after the refresh ended starts another");
+        tray.begin_fetch("a");
+        assert!(!tray.mark_changed("a"));
+        assert!(tray.fetch_again("a"), "a change during the fetch needs another fetch");
+        tray.begin_fetch("a");
+        assert!(!tray.fetch_again("a"));
     }
 }

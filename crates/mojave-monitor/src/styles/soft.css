@@ -1,0 +1,4 @@
+.mj-monitor flowbox { padding: 10px; }
+.mj-monitor flowbox > flowboxchild { padding: 4px; }
+.mj-monitor .mj-card { padding: 12px 16px 14px; }
+.mj-monitor .mj-card .mj-big { font-size: 1.6em; }

@@ -18,7 +18,7 @@ pub use osd::{Indicator, indicator};
 pub use popups::popups;
 
 pub fn popup_host(ctx: &mojave_ui::Ctx, parent: &impl IsA<gtk::Widget>) {
-    install_css();
+    install_css(ctx);
     let popover = gtk::Popover::builder()
         .autohide(false)
         .has_arrow(false)
@@ -45,16 +45,30 @@ pub fn popup_host(ctx: &mojave_ui::Ctx, parent: &impl IsA<gtk::Widget>) {
 pub const APP: AppSpec = AppSpec { id: "org.mojave.Notify", title: "Notifications", width: 400, height: 600 };
 
 const STYLE: &str = include_str!("style.css");
+const LAYERS: mojave_ui::theme::StyleLayers = &[
+    (mojave_core::UiStyle::Classic, include_str!("styles/classic.css")),
+    (mojave_core::UiStyle::Soft, include_str!("styles/soft.css")),
+    (mojave_core::UiStyle::Console, include_str!("styles/console.css")),
+];
 
-fn install_css() {
+fn install_css(ctx: &mojave_ui::Ctx) {
     thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
     if DONE.replace(true) {
         return;
     }
+    ctx.theme.add_style_layers(LAYERS);
     let Some(display) = gtk::gdk::Display::default() else { return };
     let provider = gtk::CssProvider::new();
     provider.load_from_string(STYLE);
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
+fn transition_ms(ctx: &mojave_ui::Ctx, modern: u32) -> u32 {
+    match ctx.theme.style() {
+        mojave_core::UiStyle::Modern => modern,
+        s if s.metrics().motion => 200,
+        _ => 0,
+    }
 }
 
 struct Ages {

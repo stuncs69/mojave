@@ -1,0 +1,14 @@
+.mj-launcher-search { min-height: 52px; padding: 0 16px; border-bottom: none; }
+window.mojave .mj-launcher-search entry,
+window.mojave .mj-launcher-search entry:focus-within {
+  min-height: 48px;
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
+  font-size: 1.15em;
+}
+window.mojave .mj-launcher-list { padding: 4px 8px 8px; }
+window.mojave .mj-launcher-list > row { min-height: 40px; padding: 0 12px; border-radius: 10px; }
+window.mojave .mj-launcher-list > row:selected .mj-icon { color: @mj_accent_fg; }
+window.mojave .mj-launcher-list > row:selected .mj-kbd { background-color: alpha(@mj_accent_fg, 0.2); color: @mj_accent_fg; }

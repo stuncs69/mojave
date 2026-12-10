@@ -4,6 +4,7 @@ use std::rc::Rc;
 
 use gtk::cairo::{Context, LineCap, LineJoin, Operator};
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -61,6 +62,7 @@ pub enum Icon {
     Info,
     Warning,
     Clock,
+    Eject,
 }
 
 impl Icon {
@@ -97,6 +99,7 @@ impl Icon {
             "night" => Icon::Night,
             "clock" => Icon::Clock,
             "trash" => Icon::Trash,
+            "eject" | "media-eject" => Icon::Eject,
             _ => Icon::Info,
         }
     }
@@ -130,7 +133,14 @@ impl Icon {
     }
 }
 
-const STROKE: f64 = 1.25;
+fn pen(style: UiStyle) -> (f64, LineCap, LineJoin) {
+    match style {
+        UiStyle::Modern => (1.25, LineCap::Butt, LineJoin::Miter),
+        UiStyle::Classic => (1.2, LineCap::Square, LineJoin::Miter),
+        UiStyle::Soft => (1.5, LineCap::Round, LineJoin::Round),
+        UiStyle::Console => (1.1, LineCap::Square, LineJoin::Miter),
+    }
+}
 
 fn line(cr: &Context, pts: &[(f64, f64)]) {
     if let Some((&(x, y), rest)) = pts.split_first() {
@@ -177,9 +187,10 @@ pub fn draw(cr: &Context, icon: Icon, size: f64) {
     let s = size / 16.0;
     cr.scale(s, s);
 
-    cr.set_line_width((STROKE).max(1.0 / s));
-    cr.set_line_cap(LineCap::Butt);
-    cr.set_line_join(LineJoin::Miter);
+    let (width, cap, join) = pen(crate::widgets::current_style());
+    cr.set_line_width(width.max(1.0 / s));
+    cr.set_line_cap(cap);
+    cr.set_line_join(join);
     let stroke = |cr: &Context| {
         let _ = cr.stroke();
     };
@@ -572,6 +583,11 @@ pub fn draw(cr: &Context, icon: Icon, size: f64) {
             line(cr, &[(8.0, 4.0), (8.0, 8.0), (11.0, 9.75)]);
             stroke(cr);
         }
+        Icon::Eject => {
+            line(cr, &[(2.5, 9.5), (8.0, 3.0), (13.5, 9.5), (2.5, 9.5)]);
+            line(cr, &[(2.5, 12.75), (13.5, 12.75)]);
+            stroke(cr);
+        }
     }
     let _ = cr.restore();
 }
@@ -584,6 +600,14 @@ pub struct IconView {
 
 impl IconView {
     pub fn new(icon: Icon, size: i32) -> Self {
+        Self::build(icon, size, false)
+    }
+
+    pub fn decorative(icon: Icon, size: i32) -> Self {
+        Self::build(icon, size, true)
+    }
+
+    fn build(icon: Icon, size: i32, decorative: bool) -> Self {
         let cell = Rc::new(Cell::new(icon));
         let widget = gtk::DrawingArea::builder()
             .content_width(size)
@@ -600,6 +624,15 @@ impl IconView {
             let s = f64::from(w.min(h));
             cr.translate((f64::from(w) - s) / 2.0, (f64::from(h) - s) / 2.0);
             draw(cr, c.get(), s);
+        });
+        crate::widgets::follow_style(&widget, move |w, style| {
+            let px = if style == UiStyle::Soft { (size * 9 + 4) / 8 } else { size };
+            w.set_content_width(px);
+            w.set_content_height(px);
+            if decorative {
+                w.set_visible(style != UiStyle::Console);
+            }
+            w.queue_draw();
         });
         Self { widget, icon: cell }
     }

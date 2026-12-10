@@ -1,0 +1,108 @@
+.mj-statusbar {
+  padding: 0 4px;
+  border-bottom: 1px solid @mj_border_strong;
+  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
+}
+window.mojave .mj-statusbar button.mj-bar-item,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button {
+  min-height: 24px;
+  min-width: 16px;
+  padding: 0 6px;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+  transition: none;
+}
+
+.mj-statusbar .mj-ws-well {
+  padding: 2px;
+  background-color: @mj_sunken;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-statusbar button.mj-ws {
+  min-width: 24px;
+  min-height: 22px;
+  padding: 0;
+  font-size: 1em;
+  background-color: @mj_surface;
+  color: @mj_fg_muted;
+  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
+}
+window.mojave .mj-statusbar button.mj-ws:hover { background-color: @mj_hover; }
+window.mojave .mj-statusbar button.mj-ws.occupied { color: @mj_fg; font-weight: 600; }
+window.mojave .mj-statusbar button.mj-ws.focused {
+  background-color: @mj_active;
+  color: @mj_fg;
+  font-weight: 600;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-statusbar button.mj-ws.urgent { color: @mj_accent; }
+
+window.mojave .mj-statusbar button.mj-win,
+window.mojave .mj-statusbar button.mj-bar-mark,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button {
+  border: 1px solid @mj_border_strong;
+  background-color: @mj_elevated;
+  color: @mj_fg;
+  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
+}
+window.mojave .mj-statusbar button.mj-win { padding: 0 8px; color: @mj_fg_muted; }
+window.mojave .mj-statusbar button.mj-win:hover,
+window.mojave .mj-statusbar button.mj-bar-mark:hover,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:hover { background-color: @mj_hover; }
+window.mojave .mj-statusbar button.mj-win.focused,
+window.mojave .mj-statusbar button.mj-bar-mark:active,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:checked {
+  background-color: @mj_active;
+  color: @mj_fg;
+  font-weight: 600;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+
+window.mojave .mj-statusbar menubutton.mj-bar-clock > button {
+  padding: 0 8px;
+  border: none;
+  background-color: transparent;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-statusbar menubutton.mj-bar-clock > button:checked {
+  background-color: @mj_active;
+  font-weight: normal;
+}
+.mj-statusbar menubutton.mj-bar-clock > button .mj-badge { border-radius: 0; }
+
+.mj-switcher { padding: 0 0 6px 0; }
+.mj-switcher-head,
+.mj-shortcuts-head {
+  min-height: 24px;
+  padding: 0 4px 0 8px;
+  border: none;
+  background-color: @mj_accent;
+  color: @mj_accent_fg;
+}
+.mj-switcher-head .mj-heading,
+.mj-shortcuts-head .mj-heading { font-weight: 600; }
+.mj-switcher-head .mj-caption,
+.mj-shortcuts-head .mj-caption { color: @mj_accent_fg; }
+.mj-switcher scrolledwindow { margin: 6px 6px 0 6px; }
+.mj-switcher row { border-radius: 0; padding: 4px 8px; transition: none; }
+.mj-switcher row:selected {
+  background-color: @mj_accent;
+  color: @mj_accent_fg;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+.mj-switcher row:selected .mj-caption { color: @mj_accent_fg; }
+
+.mj-shortcuts .mj-card {
+  border: 1px solid @mj_border_strong;
+  border-radius: 0;
+  background-color: @mj_surface;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+.mj-shortcuts .mj-section { font-weight: 600; color: @mj_fg; }
+.mj-shortcuts .mj-row { min-height: 26px; padding: 1px 4px 1px 10px; }
+window.mojave .mj-shortcuts-head button { min-height: 20px; color: @mj_fg; }
+
+.mj-window { box-shadow: 3px 3px 0 alpha(black, 0.28); }
+.mj-window.monocle { box-shadow: none; }

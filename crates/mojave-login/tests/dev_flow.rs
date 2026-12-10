@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use mojave_core::greet::{
     AuthMessageType, ErrorType, GreetRequest, GreetResponse, PowerAction, read_frame, write_frame,
 };
+use mojave_core::unlock::{self, UnlockResponse};
 use mojave_login::{LoginConfig, Options};
 use tokio::sync::watch;
 
@@ -45,6 +46,54 @@ fn answer(text: &str) -> GreetRequest {
     GreetRequest::PostAuthMessageResponse { response: Some(text.into()) }
 }
 
+struct Running {
+    stop: watch::Sender<bool>,
+    done: mpsc::Receiver<io::Result<()>>,
+    thread: thread::JoinHandle<()>,
+}
+
+fn start(run_dir: &Path, greeter: String) -> Running {
+    let opts = Options {
+        dev: true,
+        config: LoginConfig::default(),
+        run_dir: run_dir.to_owned(),
+        auth_failure_delay: Duration::ZERO,
+        greeter_exit_timeout: Duration::from_millis(100),
+        greeter_cmd: vec!["/bin/sh".into(), "-c".into(), greeter],
+    };
+    let (stop, shutdown) = watch::channel(false);
+    let (done_tx, done) = mpsc::channel::<io::Result<()>>();
+    let thread = thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let local = tokio::task::LocalSet::new();
+        let result = local.block_on(&rt, mojave_login::run(opts, shutdown));
+        let _ = done_tx.send(result);
+    });
+    Running { stop, done, thread }
+}
+
+impl Running {
+    fn stop(self) {
+        self.stop.send(true).unwrap();
+        let result = self.done.recv_timeout(WAIT).expect("run returns after shutdown");
+        assert!(result.is_ok(), "{result:?}");
+        self.thread.join().unwrap();
+    }
+}
+
+fn written(path: &Path) -> String {
+    let started = Instant::now();
+    loop {
+        if let Ok(text) = fs::read_to_string(path)
+            && !text.is_empty()
+        {
+            return text;
+        }
+        assert!(started.elapsed() < WAIT, "session did not write {}", path.display());
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn dev_login_runs_a_session_and_returns_to_the_greeter() {
     let user = std::env::var("USER").expect("USER is set");
@@ -55,24 +104,7 @@ fn dev_login_runs_a_session_and_returns_to_the_greeter() {
     let notices = run_dir.join("notices");
     let greeter =
         format!("printf '%s\\n' \"${{MOJAVE_GREET_NOTICE:-none}}\" >> '{}'; exec sleep 600", notices.display());
-    let opts = Options {
-        dev: true,
-        config: LoginConfig::default(),
-        run_dir: run_dir.clone(),
-        auth_failure_delay: Duration::ZERO,
-        greeter_exit_timeout: Duration::from_millis(100),
-        greeter_cmd: vec!["/bin/sh".into(), "-c".into(), greeter],
-    };
-
-    let (stop, shutdown) = watch::channel(false);
-    let (done_tx, done_rx) = mpsc::channel::<io::Result<()>>();
-    let daemon = thread::spawn(move || {
-        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-        let local = tokio::task::LocalSet::new();
-        let result = local.block_on(&rt, mojave_login::run(opts, shutdown));
-        let _ = done_tx.send(result);
-    });
-
+    let daemon = start(&run_dir, greeter);
     let mut greeter = connect(&sock);
     assert_eq!(call(&mut greeter, GreetRequest::CreateSession { username: user.clone() }), secret());
     assert_eq!(call(&mut greeter, answer("wrong")), error(ErrorType::AuthError, "Login incorrect"));
@@ -93,17 +125,7 @@ fn dev_login_runs_a_session_and_returns_to_the_greeter() {
     };
     assert_eq!(call(&mut greeter, start), GreetResponse::Success);
 
-    let started = Instant::now();
-    let written = loop {
-        if let Ok(text) = fs::read_to_string(&out)
-            && !text.is_empty()
-        {
-            break text;
-        }
-        assert!(started.elapsed() < WAIT, "session did not write {}", out.display());
-        thread::sleep(Duration::from_millis(50));
-    };
-    assert_eq!(written, home);
+    assert_eq!(written(&out), home);
 
     let started = Instant::now();
     let mut next = loop {
@@ -124,10 +146,38 @@ fn dev_login_runs_a_session_and_returns_to_the_greeter() {
     assert_eq!(rounds[0], "none");
     assert!(rounds[1].starts_with("Your session ended right after it started"), "{seen}");
 
-    stop.send(true).unwrap();
-    let result = done_rx.recv_timeout(WAIT).expect("run returns after shutdown");
-    assert!(result.is_ok(), "{result:?}");
-    daemon.join().unwrap();
+    daemon.stop();
     assert!(!sock.exists());
+    fs::remove_dir_all(&run_dir).unwrap();
+}
+
+#[test]
+fn a_dev_session_gets_the_lock_screen_password_check() {
+    let user = std::env::var("USER").expect("USER is set");
+    let run_dir: PathBuf = std::env::temp_dir().join(format!("mojave-login-unlock-test-{}", std::process::id()));
+    let out = run_dir.join("out");
+    let daemon = start(&run_dir, "exec sleep 600".into());
+
+    let mut greeter = connect(&run_dir.join("greeter.sock"));
+    assert_eq!(call(&mut greeter, GreetRequest::CreateSession { username: user }), secret());
+    assert_eq!(call(&mut greeter, answer("mojave")), GreetResponse::Success);
+    let start = GreetRequest::StartSession {
+        cmd: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf %s \"$MOJAVE_UNLOCK_SOCK\" > \"$MJ_OUT\"; exec sleep 600".into(),
+        ],
+        env: vec![format!("MJ_OUT={}", out.display()), format!("{}=/tmp/not-mojave-login", unlock::SOCKET_ENV)],
+    };
+    assert_eq!(call(&mut greeter, start), GreetResponse::Success);
+
+    let path = PathBuf::from(written(&out));
+    assert_eq!(path, run_dir.join("unlock.sock"), "the greeter must not choose the socket");
+    let check = |password: &str| unlock::verify(&path, password.into(), WAIT).unwrap();
+    assert_eq!(check("wrong"), UnlockResponse::Failed { retry_in: 0 });
+    assert_eq!(check("mojave"), UnlockResponse::Success);
+
+    daemon.stop();
+    assert!(!path.exists());
     fs::remove_dir_all(&run_dir).unwrap();
 }

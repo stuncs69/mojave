@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use gtk::cairo::{Format, ImageSurface};
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 use mojave_core::config::Config;
 use mojave_core::phase::{AppearanceMode, DaySchedule, Phase, solar_times};
 use mojave_core::time::LocalTime;
@@ -173,8 +174,78 @@ fn card(icon: Icon, title: &str, look: Appearance) -> (gtk::FlowBoxChild, Card) 
     (child, Card { thumb, sub })
 }
 
+fn style_picker(ctx: &Ctx, col: &gtk::Box) {
+    col.append(&widgets::section("Style"));
+    let grid = gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::Single)
+        .activate_on_single_click(true)
+        .homogeneous(true)
+        .min_children_per_line(2)
+        .max_children_per_line(4)
+        .column_spacing(8)
+        .row_spacing(8)
+        .css_classes(["mj-mode-grid", "mj-style-grid"])
+        .build();
+    grid.update_property(&[gtk::accessible::Property::Label("Interface style")]);
+    for style in UiStyle::ALL {
+        let b = widgets::vbox(3);
+        b.add_css_class("mj-mode-card");
+        b.add_css_class("mj-style-card");
+        b.append(&widgets::label(style.label(), &["mj-heading"]));
+        let d = widgets::caption(style.description());
+        d.set_width_chars(12);
+        d.set_max_width_chars(16);
+        d.set_valign(gtk::Align::Start);
+        d.set_vexpand(true);
+        b.append(&d);
+        let child = gtk::FlowBoxChild::new();
+        child.set_child(Some(&b));
+        child.update_property(&[
+            gtk::accessible::Property::Label(&format!("Mojave {}", style.label())),
+            gtk::accessible::Property::Description(style.description()),
+        ]);
+        grid.append(&child);
+    }
+    let index = |s: UiStyle| UiStyle::ALL.iter().position(|x| *x == s).unwrap_or(0) as i32;
+    let guard = Rc::new(Cell::new(false));
+    let select = {
+        let guard = guard.clone();
+        move |grid: &gtk::FlowBox, s: UiStyle| {
+            let Some(child) = grid.child_at_index(index(s)) else { return };
+            if !child.is_selected() {
+                guard.set(true);
+                grid.select_child(&child);
+                guard.set(false);
+            }
+        }
+    };
+    select(&grid, ctx.config.get().appearance.style);
+    let c = ctx.clone();
+    grid.connect_selected_children_changed(move |g| {
+        if guard.get() {
+            return;
+        }
+        let Some(style) = g.selected_children().first().and_then(|ch| UiStyle::ALL.get(ch.index().max(0) as usize))
+        else {
+            return;
+        };
+        if c.config.get().appearance.style != *style {
+            c.config.update(|cfg| cfg.apply_style(*style));
+        }
+    });
+    form::on_config(ctx, &grid, move |g, cfg| select(g, cfg.appearance.style));
+    col.append(&grid);
+    let note = widgets::caption(
+        "Changes shape, density and motion; colors keep following the phase. Picking one also sets the bar height and window gaps.",
+    );
+    note.add_css_class("mj-style-note");
+    col.append(&note);
+}
+
 pub fn page(ctx: &Ctx) -> gtk::Widget {
     let (sw, col) = form::page();
+
+    style_picker(ctx, &col);
 
     col.append(&widgets::section("Mode"));
     let grid = gtk::FlowBox::builder()
@@ -417,7 +488,7 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     );
     let mut motion = vec![row(
         "Animations",
-        &form::switch(ctx, |c| c.appearance.animations, |c, v| c.appearance.animations = v),
+        &form::switch(ctx, |c| c.appearance.animations, |c, v| c.appearance.animations = v).widget,
         "Short cross-fades between views; off switches instantly.",
     )];
     if let Some(seg) = &lapse {

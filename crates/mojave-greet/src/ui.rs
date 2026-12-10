@@ -1,88 +1,25 @@
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Once;
 use std::time::Duration;
 
+use gtk::glib;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use mojave_core::UiStyle;
 use mojave_core::greet::{GreetRequest, GreetResponse, PowerAction};
 use mojave_platform::desktop_entry::{self, SessionEntry};
-use mojave_ui::wallpaper::WallpaperView;
-use mojave_ui::widgets::{hbox, icon_button, label, spacer, vbox};
+use mojave_ui::widgets::{
+    button, console_text, current_style, follow_style, hbox, icon_button, icon_button_text, label, spacer, vbox,
+};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use crate::backend::Backend;
 use crate::flow::{Effect, Flow};
 use crate::state::GreeterState;
 use crate::users::User;
+use crate::widgets::{self, Card, Clock, Field, LEAVE, Message};
 
-const CSS: &str = "
-.mj-greeter-fade {
-  background-image: linear-gradient(to bottom, alpha(@mj_bg, 0.6), alpha(@mj_bg, 0) 42%, alpha(@mj_bg, 0) 72%, alpha(@mj_bg, 0.55));
-}
-.mj-greeter-clock { font-size: 4.6em; font-weight: 200; letter-spacing: -0.02em; font-feature-settings: \"tnum\"; }
-.mj-greeter-date { font-size: 1.15em; color: @mj_fg_muted; }
-.mj-greeter {
-  padding: 26px 28px 22px;
-  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-.mj-greeter.mj-greeter-leaving { opacity: 0; transform: translateY(-14px); }
-.mj-greeter-avatar {
-  min-width: 56px;
-  min-height: 56px;
-  border-radius: 9999px;
-  border: 2px solid @mj_accent;
-  color: @mj_accent;
-  font-size: 1.9em;
-  font-weight: 400;
-}
-.mj-greeter-name { font-size: 1.4em; font-weight: 600; }
-window.mojave box.mj-greeter-field {
-  border: 1px solid @mj_border;
-  border-radius: 5px;
-  background-color: @mj_sunken;
-  padding: 3px;
-}
-window.mojave box.mj-greeter-field:focus-within { border-color: @mj_accent; }
-window.mojave box.mj-greeter-field > entry,
-window.mojave box.mj-greeter-field > entry:focus-within { border: none; background: none; min-height: 28px; }
-window.mojave box.mj-greeter-field > button { min-width: 30px; min-height: 28px; padding: 0; border-radius: 3px; }
-@keyframes mj-greeter-shake {
-  0% { transform: translateX(0); }
-  20% { transform: translateX(-9px); }
-  40% { transform: translateX(8px); }
-  60% { transform: translateX(-5px); }
-  80% { transform: translateX(3px); }
-  100% { transform: translateX(0); }
-}
-window.mojave box.mj-greeter-field.mj-shake { animation: mj-greeter-shake 320ms ease-out; }
-.mj-greeter-chip {
-  background-color: alpha(@mj_elevated, 0.88);
-  border: 1px solid @mj_border;
-  border-radius: 6px;
-  padding: 3px;
-}
-.mj-greeter-chip > label { padding: 0 8px; min-height: 24px; }
-.mj-greeter-starting { opacity: 0; transition: opacity 160ms ease-out; }
-.mj-greeter-starting.mj-shown { opacity: 1; }
-window.mojave .mj-greeter-chip > menubutton > button { padding: 0 6px; min-height: 24px; }
-window.mojave .mj-greeter-picker button { padding: 3px 8px; min-height: 24px; }
-";
-
-const LEAVE: Duration = Duration::from_millis(170);
 const STARTING: Duration = Duration::from_millis(350);
-const SHAKE: Duration = Duration::from_millis(360);
-
-fn install_css() {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let Some(display) = gdk::Display::default() else { return };
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    });
-}
 
 pub struct GreeterOptions {
     pub backend: Rc<dyn Backend>,
@@ -100,30 +37,14 @@ struct Identity {
     switch: gtk::MenuButton,
 }
 
-struct Field {
-    root: gtk::Box,
-    prompt: gtk::Label,
-    entry: gtk::Entry,
-    submit: gtk::Button,
-    submit_stack: gtk::Stack,
-    spinner: gtk::Spinner,
-}
-
-struct Message {
-    root: gtk::Box,
-    icon: gtk::Widget,
-    text: gtk::Label,
-}
-
 struct Power {
     stack: gtk::Stack,
     confirm_label: gtk::Label,
-    confirm: gtk::Button,
+    confirm: [gtk::Button; 2],
     pending: Cell<Option<PowerAction>>,
 }
 
 struct Inner {
-    ctx: Ctx,
     backend: Rc<dyn Backend>,
     flow: RefCell<Flow>,
     users: Vec<User>,
@@ -131,8 +52,6 @@ struct Inner {
     state_path: Option<PathBuf>,
     user: Cell<usize>,
     session: Cell<usize>,
-    clock: gtk::Label,
-    date: gtk::Label,
     card: gtk::Box,
     starting_chip: gtk::Box,
     starting: gtk::Label,
@@ -143,8 +62,6 @@ struct Inner {
     session_button: gtk::MenuButton,
     session_label: gtk::Label,
     power: Power,
-    tick: RefCell<Option<glib::SourceId>>,
-    shake: RefCell<Option<glib::SourceId>>,
     done: RefCell<Vec<Box<dyn Fn()>>>,
 }
 
@@ -163,42 +80,19 @@ impl Greeter {
     }
 }
 
-fn hostname() -> String {
-    let mut buf = [0u8; 256];
-    if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } != 0 {
-        return String::new();
-    }
-    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    let full = String::from_utf8_lossy(&buf[..end]);
-    full.split('.').next().unwrap_or_default().to_owned()
-}
-
-fn initial(u: &User) -> String {
-    let source = u.full_name.as_deref().unwrap_or(&u.name);
-    source.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default()
-}
-
-fn keyboard_layout(k: &gdk::Device) -> Option<String> {
-    if k.find_property("layout-names").is_none() || k.find_property("active-layout-index").is_none() {
-        return None;
-    }
-    let names = k.property::<glib::StrV>("layout-names");
-    let index = usize::try_from(k.property::<i32>("active-layout-index")).ok()?;
-    names.get(index).map(|n| n.to_string()).filter(|n| !n.is_empty())
-}
-
-fn display_name(u: &User) -> &str {
-    u.full_name.as_deref().unwrap_or(&u.name)
-}
-
 fn fill_picker(list: &gtk::Box, popover: &gtk::Popover, items: &[String], selected: usize, pick: Rc<dyn Fn(usize)>) {
     while let Some(child) = list.first_child() {
         list.remove(&child);
     }
     for (i, text) in items.iter().enumerate() {
         let row = hbox(8);
-        let mark = IconView::new(Icon::Check, 14).widget;
-        mark.set_opacity(if i == selected { 1.0 } else { 0.0 });
+        let mark: gtk::Widget = if current_style() == UiStyle::Console {
+            label(if i == selected { "*" } else { " " }, &["mj-accent-text"]).upcast()
+        } else {
+            let mark = IconView::new(Icon::Check, 14).widget;
+            mark.set_opacity(if i == selected { 1.0 } else { 0.0 });
+            mark.upcast()
+        };
         row.append(&mark);
         row.append(&label(text, &[]));
         let button = gtk::Button::builder().child(&row).css_classes(["flat"]).build();
@@ -242,25 +136,11 @@ impl Inner {
         self.identity.switch.set_sensitive(users);
         self.session_button.set_sensitive(!busy);
         self.field.submit.set_sensitive(users && self.has_sessions());
-        self.field.spinner.set_spinning(busy);
-        self.field.submit_stack.set_visible_child_name(if busy { "busy" } else { "go" });
+        self.field.show_busy(busy);
     }
 
     fn set_message(&self, text: &str, error: bool) {
-        self.message.text.set_text(text);
-        self.message.root.set_visible(!text.is_empty());
-        self.message.icon.set_visible(error);
-        if error {
-            self.message.root.add_css_class("mj-accent-text");
-        } else {
-            self.message.root.remove_css_class("mj-accent-text");
-        }
-    }
-
-    fn update_clock(&self) {
-        let now = self.ctx.clock.now();
-        self.clock.set_text(&now.clock(false));
-        self.date.set_text(&now.long_date());
+        self.message.set(text, error);
     }
 
     fn selected_user(&self) -> Option<&User> {
@@ -280,8 +160,9 @@ impl Inner {
             id.switch.set_visible(false);
             return;
         };
-        id.avatar.set_text(&initial(user));
-        id.name.set_text(display_name(user));
+        id.avatar.set_text(&widgets::initial(user.display_name()));
+        id.avatar.set_visible(current_style() != UiStyle::Console);
+        id.name.set_text(user.display_name());
         id.login.set_text(if user.full_name.is_some() { user.name.as_str() } else { "" });
         id.login.set_visible(user.full_name.is_some());
         id.switch.set_visible(self.users.len() > 1);
@@ -310,9 +191,7 @@ impl Inner {
         self.set_message("", false);
         self.empty_state();
         self.field.entry.set_text("");
-        self.field.entry.set_placeholder_text(Some("Password"));
-        self.field.prompt.set_visible(false);
-        self.field.entry.set_visibility(false);
+        self.field.set_prompt("", true);
         self.set_busy(false);
         self.power.stack.set_visible_child_name("buttons");
         self.field.entry.grab_focus();
@@ -356,38 +235,17 @@ impl Inner {
         self.apply(effects);
     }
 
-    fn shake(self: &Rc<Self>) {
-        if let Some(old) = self.shake.take() {
-            old.remove();
-        }
-        self.field.root.remove_css_class("mj-shake");
-        self.field.root.add_css_class("mj-shake");
-        let w = Rc::downgrade(self);
-        let id = glib::timeout_add_local_once(SHAKE, move || {
-            if let Some(i) = w.upgrade() {
-                i.shake.take();
-                i.field.root.remove_css_class("mj-shake");
-            }
-        });
-        self.shake.replace(Some(id));
-    }
-
     fn apply(self: &Rc<Self>, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Send(req) => self.send(req),
                 Effect::ShowPrompt { secret, text } => {
-                    let prompt = text.trim().trim_end_matches(':').trim();
-                    let standard = prompt.is_empty() || prompt.eq_ignore_ascii_case("password");
-                    self.field.prompt.set_text(text.trim());
-                    self.field.prompt.set_visible(!standard);
-                    self.field.entry.set_placeholder_text(Some(if standard { "Password" } else { prompt }));
-                    self.field.entry.set_visibility(!secret);
+                    self.field.set_prompt(&text, secret);
                     self.field.entry.grab_focus();
                 }
                 Effect::Message { text, error } => self.set_message(&text, error),
                 Effect::ClearInput => self.field.entry.set_text(""),
-                Effect::Rejected => self.shake(),
+                Effect::Rejected => self.field.shake(),
                 Effect::Busy(b) => {
                     self.set_busy(b);
                     if !b {
@@ -465,25 +323,28 @@ impl Inner {
         let verb = if action == PowerAction::Reboot { "Restart" } else { "Shut down" };
         self.power.pending.set(Some(action));
         self.power.confirm_label.set_text(&format!("{verb} now?"));
-        self.power.confirm.set_label(verb);
+        let [reboot, poweroff] = &self.power.confirm;
+        reboot.set_visible(action == PowerAction::Reboot);
+        poweroff.set_visible(action != PowerAction::Reboot);
         self.power.stack.set_visible_child_name("confirm");
     }
 }
 
 fn identity() -> (gtk::Box, Identity) {
-    let avatar = gtk::Label::builder()
-        .css_classes(["mj-greeter-avatar"])
-        .halign(gtk::Align::Center)
-        .xalign(0.5)
-        .yalign(0.5)
-        .build();
-    let name =
-        gtk::Label::builder().css_classes(["mj-greeter-name"]).justify(gtk::Justification::Center).wrap(true).build();
+    let avatar = widgets::avatar();
+    let name = widgets::name_label();
     let login =
         gtk::Label::builder().css_classes(["mj-caption"]).wrap(true).justify(gtk::Justification::Center).build();
-    let switch = gtk::MenuButton::builder().label("Switch user").has_frame(false).css_classes(["mj-caption"]).build();
+    let switch = gtk::MenuButton::builder().has_frame(false).css_classes(["mj-caption"]).build();
+    follow_style(&switch, |b, s| {
+        if s == UiStyle::Console {
+            b.set_child(Some(&widgets::bracketed("switch user")));
+        } else {
+            b.set_label("Switch user");
+        }
+    });
     let line = hbox(6);
-    line.set_halign(gtk::Align::Center);
+    widgets::align_start_in_console(&line);
     line.append(&login);
     line.append(&switch);
     let root = vbox(4);
@@ -494,51 +355,10 @@ fn identity() -> (gtk::Box, Identity) {
     (root, Identity { avatar, name, login, switch })
 }
 
-fn field() -> Field {
-    let entry = gtk::Entry::builder()
-        .visibility(false)
-        .input_purpose(gtk::InputPurpose::Password)
-        .placeholder_text("Password")
-        .hexpand(true)
-        .build();
-    entry.update_property(&[gtk::accessible::Property::Label("Password")]);
-    let spinner = gtk::Spinner::new();
-    let submit_stack =
-        gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(120).build();
-    submit_stack.add_named(&IconView::new(Icon::Forward, 14).widget, Some("go"));
-    submit_stack.add_named(&spinner, Some("busy"));
-    let submit = gtk::Button::builder().child(&submit_stack).css_classes(["mj-primary"]).tooltip_text("Log in").build();
-    submit.update_property(&[gtk::accessible::Property::Label("Log in")]);
-    let root = hbox(4);
-    root.add_css_class("mj-greeter-field");
-    root.append(&entry);
-    root.append(&submit);
-    let prompt = label("", &["mj-caption"]);
-    prompt.set_wrap(true);
-    prompt.set_max_width_chars(34);
-    prompt.set_visible(false);
-    Field { root, prompt, entry, submit, submit_stack, spinner }
-}
-
-fn message() -> Message {
-    let icon = IconView::new(Icon::Warning, 14).widget;
-    icon.set_valign(gtk::Align::Start);
-    icon.set_margin_top(1);
-    let text = label("", &["mj-caption"]);
-    text.set_wrap(true);
-    text.set_max_width_chars(34);
-    text.set_hexpand(true);
-    let root = hbox(6);
-    root.append(&icon);
-    root.append(&text);
-    root.set_visible(false);
-    Message { root, icon: icon.upcast(), text }
-}
-
 fn power(host: &str) -> (gtk::Box, Power, [gtk::Button; 4]) {
     let suspend = icon_button(Icon::Sleep, "Suspend");
     let restart = icon_button(Icon::Restart, "Restart");
-    let shutdown = icon_button(Icon::Power, "Shut down");
+    let shutdown = icon_button_text(Icon::Power, "Shut down", "shut down");
     let buttons = hbox(2);
     buttons.append(&suspend);
     buttons.append(&restart);
@@ -546,23 +366,29 @@ fn power(host: &str) -> (gtk::Box, Power, [gtk::Button; 4]) {
 
     let confirm_label = label("", &[]);
     confirm_label.set_margin_start(4);
-    let cancel = gtk::Button::builder().label("Cancel").css_classes(["flat"]).build();
-    let confirm = gtk::Button::builder().label("Restart").css_classes(["mj-primary"]).build();
+    let cancel = button(None, "Cancel");
+    cancel.add_css_class("flat");
+    let confirm = ["Restart", "Shut down"].map(|verb| {
+        let b = button(None, verb);
+        b.add_css_class("mj-primary");
+        b
+    });
     let confirm_row = hbox(6);
     confirm_row.append(&confirm_label);
     confirm_row.append(&cancel);
-    confirm_row.append(&confirm);
+    confirm_row.append(&confirm[0]);
+    confirm_row.append(&confirm[1]);
 
     let stack = gtk::Stack::builder()
         .transition_type(gtk::StackTransitionType::Crossfade)
         .hhomogeneous(false)
         .interpolate_size(true)
         .build();
+    follow_style(&stack, |st, s| st.set_transition_duration(if s.metrics().motion { 200 } else { 0 }));
     stack.add_named(&buttons, Some("buttons"));
     stack.add_named(&confirm_row, Some("confirm"));
 
-    let chip = hbox(2);
-    chip.add_css_class("mj-greeter-chip");
+    let chip = widgets::chip();
     if !host.is_empty() {
         chip.append(&label(host, &["mj-caption"]));
     }
@@ -581,83 +407,43 @@ fn on<W: IsA<gtk::Widget>>(w: &Weak<Inner>, f: impl Fn(&Rc<Inner>) + 'static) ->
 }
 
 pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
-    install_css();
     let state = opts.state_path.as_deref().map(GreeterState::load).unwrap_or_default();
 
-    let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&WallpaperView::new(&ctx.theme).widget));
-    let fade = vbox(0);
-    fade.add_css_class("mj-greeter-fade");
-    fade.set_can_target(false);
-    overlay.add_overlay(&fade);
-
-    let clock = gtk::Label::builder().css_classes(["mj-greeter-clock"]).build();
-    let date = gtk::Label::builder().css_classes(["mj-greeter-date"]).build();
-    let time = vbox(2);
-    time.set_valign(gtk::Align::Center);
-    time.set_vexpand(true);
-    time.append(&clock);
-    time.append(&date);
-
+    let overlay = widgets::backdrop(ctx);
+    let time = Clock::new(ctx).root;
     let (who, identity) = identity();
-    let field = field();
-    let message = message();
-    let caps = hbox(6);
-    caps.append(&IconView::new(Icon::Up, 14).widget);
-    caps.append(&label("Caps Lock is on", &["mj-caption"]));
-    caps.add_css_class("mj-accent-text");
-    caps.set_visible(false);
-    let layout_label = label("", &["mj-caption"]);
-    let layout_row = hbox(6);
-    layout_row.append(&IconView::new(Icon::Keyboard, 14).widget);
-    layout_row.append(&layout_label);
-    layout_row.set_visible(false);
-    if let Some(keyboard) = gdk::Display::default().and_then(|d| d.default_seat()).and_then(|s| s.keyboard()) {
-        caps.set_visible(keyboard.is_caps_locked());
-        let c = caps.clone();
-        keyboard.connect_caps_lock_state_notify(move |k| c.set_visible(k.is_caps_locked()));
-        let row = layout_row.clone();
-        let show = move |k: &gdk::Device| {
-            let name = keyboard_layout(k);
-            row.set_visible(name.is_some());
-            layout_label.set_text(name.as_deref().unwrap_or_default());
-        };
-        show(&keyboard);
-        let show = Rc::new(show);
-        for prop in ["layout-names", "active-layout-index"] {
-            if keyboard.find_property(prop).is_some() {
-                let s = show.clone();
-                keyboard.connect_notify_local(Some(prop), move |k, _| s(k));
-            }
-        }
-    }
+    let field = Field::new("Log in");
+    field.submit.set_tooltip_text(Some("Log in"));
+    let message = Message::new();
+    let [caps, layout_row] = widgets::keyboard_status();
 
-    let card = vbox(10);
-    card.add_css_class("mj-panel");
-    card.add_css_class("mj-greeter");
-    card.set_width_request(320);
-    card.set_hexpand(false);
-    card.append(&who);
-    let entry_group = vbox(6);
-    entry_group.set_margin_top(10);
-    entry_group.append(&field.prompt);
-    entry_group.append(&field.root);
-    card.append(&entry_group);
-    card.append(&message.root);
-    card.append(&caps);
-    card.append(&layout_row);
+    let host = widgets::hostname();
+    let card = if host.is_empty() {
+        Card::new("Log in".into(), "login".into())
+    } else {
+        Card::new(format!("Log in to {host}"), format!("{host} login"))
+    };
+    card.body.append(&who);
+    card.entry.append(&field.prompt);
+    card.entry.append(&field.root);
+    card.body.append(&card.entry);
+    card.body.append(&message.root);
+    card.body.append(&caps);
+    card.body.append(&layout_row);
     if let Some(hint) = &opts.hint {
         let hint = label(hint, &["mj-caption"]);
-        hint.set_xalign(0.5);
+        follow_style(&hint, |h, s| h.set_xalign(if s == UiStyle::Console { 0.0 } else { 0.5 }));
         hint.set_wrap(true);
         hint.set_max_width_chars(34);
-        card.append(&hint);
+        card.body.append(&hint);
     }
+    card.body.append(&widgets::keys(&[("enter", "log in"), ("esc", "cancel"), ("tab", "next")]));
 
     let session_label = label("", &[]);
     let session_row = hbox(6);
     session_row.append(&session_label);
-    session_row.append(&IconView::new(Icon::ChevronDown, 12).widget);
+    session_row.append(&IconView::decorative(Icon::ChevronDown, 12).widget);
+    session_row.append(&console_text("v]", &["mj-bracket"]));
     let session_button =
         gtk::MenuButton::builder().child(&session_row).has_frame(false).direction(gtk::ArrowType::Up).build();
     session_button.update_property(&[gtk::accessible::Property::Label("Session")]);
@@ -671,7 +457,7 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
     }
     session_chip.set_valign(gtk::Align::End);
 
-    let (power_chip, power, [suspend, restart, shutdown, cancel]) = power(&hostname());
+    let (power_chip, power, [suspend, restart, shutdown, cancel]) = power(&host);
     power_chip.set_valign(gtk::Align::End);
     let bottom = hbox(12);
     bottom.set_vexpand(true);
@@ -689,12 +475,13 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
     starting_chip.add_css_class("mj-greeter-starting");
     starting_chip.set_can_target(false);
     starting_spinner.set_margin_start(6);
+    follow_style(&starting_spinner, |w, s| w.set_visible(s != UiStyle::Console));
     starting_chip.append(&starting_spinner);
     starting_chip.append(&starting);
     starting_chip.set_halign(gtk::Align::Center);
     starting_chip.set_valign(gtk::Align::Center);
     let panel = gtk::Overlay::new();
-    panel.set_child(Some(&card));
+    panel.set_child(Some(&card.root));
     panel.add_overlay(&starting_chip);
     panel.set_hexpand(false);
     panel.set_valign(gtk::Align::Start);
@@ -721,7 +508,6 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         .unwrap_or(0);
 
     let inner = Rc::new(Inner {
-        ctx: ctx.clone(),
         backend: opts.backend,
         flow: RefCell::new(Flow::new()),
         users: opts.users,
@@ -729,9 +515,7 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         state_path: opts.state_path,
         user: Cell::new(user),
         session: Cell::new(session),
-        clock,
-        date,
-        card,
+        card: card.root,
         starting_chip,
         starting,
         starting_spinner,
@@ -741,8 +525,6 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         session_button,
         session_label,
         power,
-        tick: RefCell::new(None),
-        shake: RefCell::new(None),
         done: RefCell::new(Vec::new()),
     });
     inner.show_identity();
@@ -752,10 +534,9 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
     if let Some(notice) = &opts.notice {
         inner.set_message(notice, true);
     }
-    inner.update_clock();
 
     let w = Rc::downgrade(&inner);
-    let names: Vec<String> = inner.users.iter().map(|u| display_name(u).to_owned()).collect();
+    let names: Vec<String> = inner.users.iter().map(|u| u.display_name().to_owned()).collect();
     let (sel, pick) = (w.clone(), w.clone());
     picker(
         &inner.identity.switch,
@@ -789,16 +570,24 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         i.power.pending.set(None);
         i.power.stack.set_visible_child_name("buttons");
     }));
-    inner.power.confirm.connect_clicked(on(&w, |i| {
-        if let Some(action) = i.power.pending.take() {
-            i.power(action);
+    for confirm in &inner.power.confirm {
+        confirm.connect_clicked(on(&w, |i| {
+            if let Some(action) = i.power.pending.take() {
+                i.power(action);
+            }
+        }));
+    }
+    let iw = w.clone();
+    follow_style(&inner.card, move |_, _| {
+        if let Some(i) = iw.upgrade() {
+            i.show_identity();
         }
-    }));
+    });
 
     let keys = gtk::EventControllerKey::new();
     let kw = w.clone();
     keys.connect_key_pressed(move |_, key, _, _| {
-        if key != gdk::Key::Escape {
+        if key != gtk::gdk::Key::Escape {
             return glib::Propagation::Proceed;
         }
         if let Some(i) = kw.upgrade() {
@@ -809,22 +598,7 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
     overlay.add_controller(keys);
 
     overlay.connect_map(on(&w, |i| {
-        i.update_clock();
         i.field.entry.grab_focus();
-        let w = Rc::downgrade(i);
-        let id = glib::timeout_add_local(Duration::from_secs(1), move || {
-            let Some(i) = w.upgrade() else { return glib::ControlFlow::Break };
-            i.update_clock();
-            glib::ControlFlow::Continue
-        });
-        if let Some(old) = i.tick.replace(Some(id)) {
-            old.remove();
-        }
-    }));
-    overlay.connect_unmap(on(&w, |i| {
-        if let Some(id) = i.tick.take() {
-            id.remove();
-        }
     }));
 
     Greeter { widget: overlay.upcast(), inner }

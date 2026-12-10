@@ -2,7 +2,8 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
-use serde::Deserialize;
+use mojave_core::UiStyle;
+use serde::{Deserialize, Deserializer};
 
 pub const DEFAULT_PATH: &str = "/usr/local/etc/mojave/login.toml";
 
@@ -22,6 +23,16 @@ pub struct LoginConfig {
     pub xkb_layout: Option<String>,
     pub xkb_variant: Option<String>,
     pub xkb_options: Option<String>,
+    #[serde(deserialize_with = "style_or_modern")]
+    pub style: UiStyle,
+}
+
+fn style_or_modern<'de, D: Deserializer<'de>>(d: D) -> Result<UiStyle, D::Error> {
+    let name = String::deserialize(d)?;
+    Ok(UiStyle::ALL.into_iter().find(|s| s.id() == name).unwrap_or_else(|| {
+        eprintln!("mojave-login: unknown style `{name}`; using modern");
+        UiStyle::Modern
+    }))
 }
 
 impl Default for LoginConfig {
@@ -40,6 +51,7 @@ impl Default for LoginConfig {
             xkb_layout: None,
             xkb_variant: None,
             xkb_options: None,
+            style: UiStyle::Modern,
         }
     }
 }
@@ -84,6 +96,13 @@ mod tests {
         assert_eq!(LoginConfig::parse("scale = 2").unwrap().scale(), Some(2));
         assert_eq!(LoginConfig::parse("scale = 1").unwrap().scale(), None);
         assert_eq!(LoginConfig::parse("scale = 0").unwrap().scale(), None);
+    }
+
+    #[test]
+    fn style_parses_and_unknown_falls_back_to_modern() {
+        assert_eq!(LoginConfig::parse("style = \"soft\"").unwrap().style, UiStyle::Soft);
+        assert_eq!(LoginConfig::parse("style = \"glass\"").unwrap().style, UiStyle::Modern);
+        assert_eq!(LoginConfig::parse("").unwrap().style, UiStyle::Modern);
     }
 
     #[test]

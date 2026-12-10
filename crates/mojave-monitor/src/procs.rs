@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
+use mojave_core::UiStyle;
 use mojave_core::system::ProcessInfo;
 use mojave_platform::Signal;
 use mojave_ui::widgets::{self, hbox, label, vbox};
@@ -203,8 +204,11 @@ impl Processes {
         search.update_property(&[gtk::accessible::Property::Label("Filter processes")]);
 
         let end_content = hbox(6);
-        end_content.append(&mojave_ui::IconView::new(Icon::Close, 12).widget);
+        end_content.append(&widgets::console_text("[", &["mj-bracket"]));
+        end_content.append(&mojave_ui::IconView::decorative(Icon::Close, 12).widget);
         end_content.append(&gtk::Label::new(Some("End process")));
+        end_content.append(&widgets::console_text("]", &["mj-bracket"]));
+        widgets::follow_style(&end_content, |b, s| b.set_spacing(if s == UiStyle::Console { 0 } else { 6 }));
         let end = gtk::MenuButton::builder().child(&end_content).sensitive(false).build();
         end.set_tooltip_text(Some("Send SIGTERM to the selected process (Delete)"));
 
@@ -213,9 +217,9 @@ impl Processes {
         confirm.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let hint = widgets::caption("Sends SIGTERM. Unsaved work in it may be lost.");
         hint.set_max_width_chars(32);
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = widgets::button(None, "Cancel");
         cancel.add_css_class("flat");
-        let ok = gtk::Button::with_label("End process");
+        let ok = widgets::button(None, "End process");
         ok.add_css_class("mj-primary");
         let buttons = hbox(6);
         buttons.append(&widgets::spacer());

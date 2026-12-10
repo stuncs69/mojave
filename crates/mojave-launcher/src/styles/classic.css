@@ -1,0 +1,18 @@
+.mj-launcher-search {
+  min-height: 40px;
+  border-bottom-color: @mj_border_strong;
+  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
+}
+window.mojave .mj-launcher-search entry,
+window.mojave .mj-launcher-search entry:focus-within {
+  min-height: 28px;
+  padding: 0 6px;
+  border: 1px solid @mj_border_strong;
+  border-radius: 2px;
+  background-color: @mj_surface;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+window.mojave .mj-launcher-list > row { min-height: 28px; border-radius: 0; }
+window.mojave .mj-launcher-list > row:selected { font-weight: 600; }
+window.mojave .mj-launcher-list > row:selected .mj-icon { color: @mj_accent_fg; }
+window.mojave .mj-launcher-list > row:selected .mj-kbd { color: @mj_fg; }

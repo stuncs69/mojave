@@ -4,27 +4,34 @@ use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
+use mojave_core::UiStyle;
 use mojave_core::ipc::{Osd, OsdKind};
 use mojave_ui::widgets::{hbox, label};
-use mojave_ui::{Icon, IconView};
+use mojave_ui::{Ctx, Icon, IconView};
 
 const HOLD: Duration = Duration::from_millis(1500);
+const BLOCKS: f64 = 10.0;
 
 pub struct Indicator {
+    ctx: Ctx,
     popover: gtk::Popover,
     parent: gtk::Widget,
     icon: IconView,
+    tag: gtk::Label,
     bar: gtk::LevelBar,
     value: gtk::Label,
     timer: RefCell<Option<glib::SourceId>>,
 }
 
-pub fn indicator(parent: &impl IsA<gtk::Widget>) -> Rc<Indicator> {
-    crate::install_css();
+pub fn indicator(ctx: &Ctx, parent: &impl IsA<gtk::Widget>) -> Rc<Indicator> {
+    crate::install_css(ctx);
     let row = hbox(10);
     row.add_css_class("mj-osd");
     let icon = IconView::new(Icon::volume(0.0, false), 18);
     row.append(&icon.widget);
+    let tag = label("", &["mj-osd-tag"]);
+    tag.set_visible(false);
+    row.append(&tag);
     let bar = gtk::LevelBar::new();
     bar.set_min_value(0.0);
     bar.set_max_value(1.0);
@@ -49,10 +56,23 @@ pub fn indicator(parent: &impl IsA<gtk::Widget>) -> Rc<Indicator> {
         .child(&row)
         .build();
     popover.set_parent(parent);
-    Rc::new(Indicator { popover, parent: parent.as_ref().clone(), icon, bar, value, timer: RefCell::default() })
+    Rc::new(Indicator {
+        ctx: ctx.clone(),
+        popover,
+        parent: parent.as_ref().clone(),
+        icon,
+        tag,
+        bar,
+        value,
+        timer: RefCell::default(),
+    })
 }
 
 impl Indicator {
+    pub fn popover(&self) -> &gtk::Popover {
+        &self.popover
+    }
+
     pub fn show(self: &Rc<Self>, osd: &Osd) {
         let level = osd.level.clamp(0.0, 1.0);
         let muted = osd.kind == OsdKind::Volume && osd.muted;
@@ -60,7 +80,23 @@ impl Indicator {
             OsdKind::Volume => Icon::volume(level, muted),
             OsdKind::Brightness => Icon::Brightness,
         });
-        self.bar.set_value(if muted { 0.0 } else { f64::from(level) });
+        let console = self.ctx.theme.style() == UiStyle::Console;
+        self.icon.widget.set_visible(!console);
+        self.tag.set_visible(console);
+        self.tag.set_text(match osd.kind {
+            OsdKind::Volume => "vol",
+            OsdKind::Brightness => "bri",
+        });
+        let shown = if muted { 0.0 } else { f64::from(level) };
+        if console {
+            self.bar.set_mode(gtk::LevelBarMode::Discrete);
+            self.bar.set_max_value(BLOCKS);
+            self.bar.set_value((shown * BLOCKS).round());
+        } else {
+            self.bar.set_mode(gtk::LevelBarMode::Continuous);
+            self.bar.set_max_value(1.0);
+            self.bar.set_value(shown);
+        }
         let text = if muted { "Muted".to_owned() } else { format!("{}%", (level * 100.0).round() as u32) };
         self.value.set_text(&text);
 

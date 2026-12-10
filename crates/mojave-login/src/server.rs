@@ -6,6 +6,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use mojave_core::greet::{self, ErrorType, GreetRequest, GreetResponse, PowerAction, SOCKET_ENV};
+use mojave_core::unlock::SOCKET_ENV as UNLOCK_ENV;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -15,6 +16,7 @@ use tokio::task::JoinHandle;
 
 use crate::Options;
 use crate::auth::{self, AuthCmd, AuthEvent, AuthHandle, AuthMode};
+use crate::unlock::{self, Checker};
 use crate::utmp;
 use crate::worker::{self, Account, WorkerSpec};
 use crate::xauth;
@@ -28,6 +30,7 @@ const GROUP_GRACE: Duration = Duration::from_secs(3);
 const USER_RUNTIME_ROOT: &str = "/var/run/user";
 const QUICK_SESSION: Duration = Duration::from_secs(10);
 const NOTICE_ENV: &str = "MOJAVE_GREET_NOTICE";
+const STYLE_ENV: &str = "MOJAVE_GREET_STYLE";
 const SETXKBMAP: &str = "/usr/local/bin/setxkbmap";
 
 fn log(msg: impl std::fmt::Display) {
@@ -410,6 +413,7 @@ impl Daemon {
                     .env(SOCKET_ENV, sock)
                     .env("MOJAVE_SESSION_DIRS", run_dir.join("xsessions"))
                     .env("MOJAVE_GREET_STATE", run_dir.join("greeter.toml"))
+                    .env(STYLE_ENV, self.opts.config.style.id())
                     .env_remove(NOTICE_ENV);
                 if let Some(n) = &notice {
                     c.env(NOTICE_ENV, n);
@@ -427,6 +431,7 @@ impl Daemon {
                     (SOCKET_ENV.into(), path(sock)),
                     ("XDG_RUNTIME_DIR".into(), path(&runtime)),
                     ("HOME".into(), path(&a.home)),
+                    (STYLE_ENV.into(), self.opts.config.style.id().into()),
                 ];
                 if let Some(scale) = self.opts.config.scale() {
                     env.push(("GDK_SCALE".into(), scale.to_string()));
@@ -643,12 +648,37 @@ impl Daemon {
         ready.handle.send(AuthCmd::Close);
     }
 
-    async fn supervise(&mut self, mut child: Child) -> Option<ExitStatus> {
+    fn unlock_path(&self) -> PathBuf {
+        self.opts.run_dir.join("unlock.sock")
+    }
+
+    fn unlock_service(&self, uid: u32, user: &str) -> Option<(unlock::Service, (String, String))> {
+        let path = self.unlock_path();
+        let checker = if self.opts.dev { Checker::Mock(DEV_PASSWORD.into()) } else { Checker::Pam };
+        let session = unlock::Session { uid, user: user.to_owned(), tty: self.display() };
+        match unlock::Service::bind(&path, session, checker, self.opts.auth_failure_delay) {
+            Ok(service) => Some((service, (UNLOCK_ENV.to_owned(), path.display().to_string()))),
+            Err(e) => {
+                log(format!("unlock service {}: {e}; the lock screen falls back to slock", path.display()));
+                None
+            }
+        }
+    }
+
+    async fn supervise(&mut self, mut child: Child, unlock: Option<unlock::Service>) -> Option<ExitStatus> {
         let pid = child.id();
+        let unlock = async move {
+            match unlock {
+                Some(service) => service.serve().await,
+                None => std::future::pending().await,
+            }
+        };
         let status = tokio::select! {
             s = child.wait() => s.ok(),
             _ = wait_shutdown(&mut self.shutdown) => None,
+            never = unlock => match never {},
         };
+        let _ = fs::remove_file(self.unlock_path());
         if let Some(pid) = pid {
             terminate_group(pid, &mut child).await;
         }
@@ -656,7 +686,8 @@ impl Daemon {
     }
 
     async fn dev_session(&mut self, ready: &Ready, pam_env: &[String]) -> io::Result<()> {
-        let env = worker::session_env(pam_env, &[], &ready.env);
+        let (unlock, unlock_env) = self.unlock_service(unsafe { libc::getuid() }, &ready.user).unzip();
+        let env = worker::session_env(pam_env, unlock_env.as_slice(), &ready.env);
         let child = Command::new(&ready.cmd[0])
             .args(&ready.cmd[1..])
             .envs(env)
@@ -664,7 +695,7 @@ impl Daemon {
             .process_group(0)
             .spawn()?;
         let started = Instant::now();
-        let status = self.supervise(child).await;
+        let status = self.supervise(child, unlock).await;
         self.note_quick_exit(started, status);
         Ok(())
     }
@@ -691,6 +722,7 @@ impl Daemon {
         if !root.is_dir() {
             fs::DirBuilder::new().recursive(true).mode(0o755).create(root)?;
         }
+        let _ = fs::remove_dir_all(runtime);
         ensure_private_dir(runtime, account.uid, account.gid)?;
         let display = self.display();
         let mut base = vec![
@@ -706,6 +738,8 @@ impl Daemon {
         if let Some(scale) = self.opts.config.scale() {
             base.push(("GDK_SCALE".to_owned(), scale.to_string()));
         }
+        let (unlock, unlock_env) = self.unlock_service(account.uid, &account.name).unzip();
+        base.extend(unlock_env);
         let spec = WorkerSpec {
             user: account.name.clone(),
             cmd: ready.cmd.clone(),
@@ -719,7 +753,7 @@ impl Daemon {
         let pid = child.id().map_or(0, |p| p as i32);
         utmp::login(&account.name, &display, pid);
         let started = Instant::now();
-        let status = self.supervise(child).await;
+        let status = self.supervise(child, unlock).await;
         self.note_quick_exit(started, status);
         utmp::logout(&display, pid);
         Ok(())

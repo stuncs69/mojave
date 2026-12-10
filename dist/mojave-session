@@ -1,4 +1,6 @@
 #!/bin/sh
+MOJAVE_SESSION_ID="$(date +%s).$$"
+export MOJAVE_SESSION_ID
 mojavectl generate bspwm --write
 mojavectl generate sxhkd --write
 mojavectl generate picom --write

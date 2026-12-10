@@ -71,6 +71,7 @@ pub fn context(platform: Platform, preview: bool) -> Ctx {
     let theme = ThemeController::install(&display, initial);
     {
         let a = &config.get().appearance;
+        theme.set_style(a.style);
         theme.set_fonts(&a.ui_font, &a.mono_font, a.font_size);
     }
     let ctx = Ctx::new(platform, theme, config, clock, preview);
@@ -88,7 +89,7 @@ pub fn run(spec: AppSpec, build: impl Fn(&Ctx) -> gtk::Widget + 'static) -> glib
         }
         let ctx = context(Platform::native(), false);
         ctx.set_host(Rc::new(StandaloneHost));
-        daemon::bridge(&ctx);
+        daemon::bridge(&ctx, false);
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title(spec.title)

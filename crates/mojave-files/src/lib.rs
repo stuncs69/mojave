@@ -1,3 +1,4 @@
+mod devices;
 mod model;
 
 use std::cell::{Cell, RefCell};
@@ -9,7 +10,9 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
+use mojave_core::UiStyle;
 use mojave_ui::standalone::AppSpec;
+use mojave_ui::theme::StyleLayers;
 use mojave_ui::widgets::{self, empty_state, hbox, icon_button, label, vbox};
 use mojave_ui::{Ctx, Icon, IconView, format, icons};
 
@@ -20,6 +23,11 @@ pub const APP: AppSpec = AppSpec { id: "org.mojave.Files", title: "Files", width
 const ATTRS: &str =
     "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,time::modified";
 const CSS: &str = include_str!("files.css");
+const LAYERS: StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
 
 const SETTLE: Duration = Duration::from_millis(150);
 
@@ -30,7 +38,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 }
 
 pub fn build_at(ctx: &Ctx, dir: PathBuf) -> gtk::Widget {
-    install_css();
+    install_css(ctx);
     let (files, root) = Files::new(ctx);
     files.wire(&root);
     files.load(dir);
@@ -41,7 +49,7 @@ fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"))
 }
 
-fn install_css() {
+fn install_css(ctx: &Ctx) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         let provider = gtk::CssProvider::new();
@@ -49,7 +57,16 @@ fn install_css() {
         if let Some(display) = gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         }
+        ctx.theme.add_style_layers(LAYERS);
     });
+}
+
+fn show_name(text: &gtk::Label, display: &str, is_dir: bool, style: UiStyle) {
+    if is_dir && style == UiStyle::Console {
+        text.set_text(&format!("{display}/"));
+    } else {
+        text.set_text(display);
+    }
 }
 
 fn entry(obj: &glib::Object) -> std::cell::Ref<'_, Entry> {
@@ -176,6 +193,7 @@ struct Files {
     sidebar_width: Cell<i32>,
     layout_queued: Cell<bool>,
     places: Vec<(PathBuf, gtk::Button)>,
+    devices: devices::Devices,
     crumbs: gtk::Stack,
     crumb_box: gtk::Box,
     crumb_scroll: gtk::ScrolledWindow,
@@ -270,7 +288,7 @@ impl Files {
         for (icon, tip, action) in [
             (Icon::Back, "Back  Alt+Left", "files.back"),
             (Icon::Forward, "Forward  Alt+Right", "files.forward"),
-            (Icon::Up, "Enclosing folder  Alt+Up", "files.up"),
+            (Icon::Up, "Up to the enclosing folder  Alt+Up", "files.up"),
         ] {
             let b = icon_button(icon, tip);
             b.set_action_name(Some(action));
@@ -304,8 +322,12 @@ impl Files {
             .build();
         filter_entry.update_property(&[gtk::accessible::Property::Label("Filter by name")]);
         bar.append(&filter_entry);
+        let hidden_content = hbox(0);
+        hidden_content.set_halign(gtk::Align::Center);
+        hidden_content.append(&IconView::decorative(Icon::Eye, 14).widget);
+        hidden_content.append(&widgets::console_text("[hidden]", &[]));
         let hidden = gtk::ToggleButton::builder()
-            .child(&IconView::new(Icon::Eye, 14).widget)
+            .child(&hidden_content)
             .tooltip_text("Show hidden files  Ctrl+H")
             .css_classes(["mj-icon-button", "flat"])
             .valign(gtk::Align::Center)
@@ -341,17 +363,16 @@ impl Files {
             .into_iter()
             .filter(|(_, _, p)| p.is_dir())
             .map(|(icon, name, path)| {
-                let b = widgets::button(Some(icon), name);
-                b.add_css_class("flat");
+                let (b, l) = widgets::nav_button(icon, name);
                 b.add_css_class("mj-place");
                 b.set_tooltip_text(Some(&path.to_string_lossy()));
-                if let Some(l) = b.child().and_then(|c| c.last_child()).and_downcast::<gtk::Label>() {
-                    l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                }
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 sidebar.append(&b);
                 (path, b)
             })
             .collect();
+        let devices = devices::Devices::new();
+        sidebar.append(&devices.section);
 
         let list_scroll = gtk::ScrolledWindow::builder().child(&view).hexpand(true).vexpand(true).build();
 
@@ -440,6 +461,7 @@ impl Files {
             sidebar_width: Cell::new(0),
             layout_queued: Cell::new(false),
             places,
+            devices,
             crumbs,
             crumb_box,
             crumb_scroll,
@@ -468,6 +490,7 @@ impl Files {
         self.wire_columns();
         self.wire_toolbar();
         self.wire_layout();
+        self.wire_devices();
 
         for (path, b) in &self.places {
             let path = path.clone();
@@ -637,9 +660,18 @@ impl Files {
         text.set_hexpand(true);
         text.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let icon = (key == Column::Name).then(|| {
-            let v = IconView::new(Icon::File, 14);
+            let v = IconView::decorative(Icon::File, 14);
             cell.append(&v.widget);
             v
+        });
+        let name = (key == Column::Name).then(|| {
+            let name: Rc<RefCell<(String, bool)>> = Rc::default();
+            let n = name.clone();
+            widgets::follow_style(&text, move |t, s| {
+                let (display, is_dir) = &*n.borrow();
+                show_name(t, display, *is_dir, s);
+            });
+            name
         });
         match key {
             Column::Name => {
@@ -694,7 +726,10 @@ impl Files {
                         if let Some(i) = &icon {
                             i.set(e.icon);
                         }
-                        text.set_text(&e.display);
+                        if let Some(n) = &name {
+                            *n.borrow_mut() = (e.display.clone(), e.is_dir);
+                        }
+                        show_name(&text, &e.display, e.is_dir, widgets::current_style());
                         if e.hidden { text.add_css_class("mj-dim") } else { text.remove_css_class("mj-dim") }
                     }
                     Column::Size => {
@@ -912,6 +947,9 @@ impl Files {
             }
             this.task.take();
             this.update_state();
+            if this.devices.holds(&dir) {
+                this.refresh_devices();
+            }
             if let Some(name) = this.select_after.take() {
                 this.select_name(&name);
             }
@@ -973,7 +1011,7 @@ impl Files {
         self.action("back").set_enabled(!self.back.borrow().is_empty());
         self.action("forward").set_enabled(!self.forward.borrow().is_empty());
         self.action("up").set_enabled(cwd.parent().is_some());
-        for (path, b) in &self.places {
+        for (path, b) in self.places.iter().chain(self.devices.rows.borrow().iter()) {
             if *path == *cwd { b.add_css_class("mj-current") } else { b.remove_css_class("mj-current") }
         }
     }
@@ -1184,6 +1222,16 @@ impl Files {
                     Icon::Lock,
                     "No permission to open this folder".into(),
                     "Ask its owner for read access, or go back with Alt+Left.".into(),
+                )
+            } else if self.devices.holds(&self.cwd.borrow()) {
+                (
+                    Icon::Disk,
+                    "Can't open this device".into(),
+                    format!(
+                        "It may have been pulled out, or its filesystem needs a driver: exFAT needs \
+                         fusefs-exfat, NTFS fusefs-ntfs. {}",
+                        e.message()
+                    ),
                 )
             } else if e.matches(gio::IOErrorEnum::NotFound) {
                 (

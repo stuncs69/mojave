@@ -1,3 +1,4 @@
+mod doctor;
 mod local;
 mod show;
 
@@ -110,6 +111,8 @@ enum Command {
         #[arg(long, help = "Write into the Mojave config directory instead of printing")]
         write: bool,
     },
+    #[command(about = "Check the system setup: packages, doas rules, Wi-Fi, brightness, session")]
+    Doctor,
 }
 
 #[derive(Subcommand)]
@@ -154,6 +157,8 @@ enum ActionName {
     Launcher,
     ControlCenter,
     Notifications,
+    Shortcuts,
+    SwitchWindow,
     Settings,
     Files,
     Monitor,
@@ -239,6 +244,8 @@ fn action(name: ActionName, n: Option<u32>) -> Res<Action> {
         ActionName::Launcher => Action::Launcher,
         ActionName::ControlCenter => Action::ControlCenter,
         ActionName::Notifications => Action::Notifications,
+        ActionName::Shortcuts => Action::Shortcuts,
+        ActionName::SwitchWindow => Action::SwitchWindow,
         ActionName::Settings => Action::Settings,
         ActionName::Files => Action::Files,
         ActionName::Monitor => Action::Monitor,
@@ -404,6 +411,7 @@ fn dispatch(ctl: &Ctl, command: Command) -> Res {
         Command::Theme { phase, format } => theme(ctl, phase, format),
         Command::Wallpaper { phase, minute, size, output } => wallpaper(phase, minute, size, &output),
         Command::Generate { target, write } => generate(ctl, target, write),
+        Command::Doctor => doctor::doctor(ctl),
     }
 }
 

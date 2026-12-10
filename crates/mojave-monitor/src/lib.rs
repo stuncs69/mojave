@@ -6,19 +6,37 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use mojave_core::UiStyle;
 use mojave_core::system::{HostInfo, SystemSample};
 use mojave_ui::feed::HISTORY;
 use mojave_ui::standalone::AppSpec;
+use mojave_ui::theme::StyleLayers;
 use mojave_ui::widgets::{MeterRow, Sparkline, hbox, label, spacer, vbox};
 use mojave_ui::{Ctx, Icon, IconView, ThemeController, format};
 
 pub const APP: AppSpec = AppSpec { id: "org.mojave.Monitor", title: "Monitor", width: 900, height: 620 };
 
 const HOT: f32 = 85.0;
+const LAYERS: StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
 const CARD_MIN_WIDTH: i32 = 300;
+const BLOCK: f64 = 4.0;
+
+fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    cr.new_sub_path();
+    cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
+    cr.arc(x + w - r, y + h - r, r, 0.0, FRAC_PI_2);
+    cr.arc(x + r, y + h - r, r, FRAC_PI_2, PI);
+    cr.arc(x + r, y + r, r, PI, PI + FRAC_PI_2);
+    cr.close_path();
+}
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
-    install_css();
+    install_css(ctx);
     let root = vbox(0);
     root.add_css_class("mj-monitor");
     let view = Rc::new(View::new(ctx));
@@ -74,7 +92,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     root.upcast()
 }
 
-fn install_css() {
+fn install_css(ctx: &Ctx) {
     thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
     if DONE.with(|d| d.replace(true)) {
         return;
@@ -83,6 +101,7 @@ fn install_css() {
     let css = gtk::CssProvider::new();
     css.load_from_string(include_str!("style.css"));
     gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+    ctx.theme.add_style_layers(LAYERS);
 }
 
 fn freq_text(mhz: Option<u32>) -> String {
@@ -114,7 +133,7 @@ fn card(icon: Icon, title: &str) -> (gtk::Box, gtk::Box) {
     card.add_css_class("mj-card");
     card.set_size_request(CARD_MIN_WIDTH, -1);
     let head = hbox(8);
-    let i = IconView::new(icon, 14).widget;
+    let i = IconView::decorative(icon, 14).widget;
     i.add_css_class("mj-dim");
     i.set_valign(gtk::Align::Center);
     head.append(&i);
@@ -158,22 +177,45 @@ impl ThreadBars {
                 return;
             }
             let t = theme.tokens();
+            let style = mojave_ui::widgets::current_style();
             let (w, h) = (f64::from(w), f64::from(h));
             let slot = w / v.len() as f64;
             let gap = if slot >= 6.0 { 2.0 } else { 1.0 };
             let bw = (slot - gap).max(1.0);
             for (i, pct) in v.iter().enumerate() {
                 let x = (i as f64 * slot).round();
-                cr.set_source_rgb(f64::from(t.border.r), f64::from(t.border.g), f64::from(t.border.b));
-                cr.rectangle(x, 0.0, bw, h);
-                let _ = cr.fill();
                 let c = if *pct > HOT { t.accent } else { t.accent2 };
-                let fh = (f64::from(*pct) / 100.0).clamp(0.0, 1.0) * h;
-                cr.set_source_rgb(f64::from(c.r), f64::from(c.g), f64::from(c.b));
-                cr.rectangle(x, h - fh, bw, fh);
-                let _ = cr.fill();
+                let frac = (f64::from(*pct) / 100.0).clamp(0.0, 1.0);
+                match style {
+                    UiStyle::Console => {
+                        let blocks = (h / BLOCK).floor().max(1.0) as usize;
+                        let lit = (frac * blocks as f64).round() as usize;
+                        for b in 0..blocks {
+                            let col = if b < lit { c } else { t.border };
+                            cr.set_source_rgb(f64::from(col.r), f64::from(col.g), f64::from(col.b));
+                            cr.rectangle(x, h - (b + 1) as f64 * BLOCK, bw, BLOCK - 1.0);
+                            let _ = cr.fill();
+                        }
+                    }
+                    _ => {
+                        let _ = cr.save();
+                        if style == UiStyle::Soft {
+                            rounded(cr, x, 0.0, bw, h, (bw / 2.0).min(4.0));
+                            cr.clip();
+                        }
+                        cr.set_source_rgb(f64::from(t.border.r), f64::from(t.border.g), f64::from(t.border.b));
+                        cr.rectangle(x, 0.0, bw, h);
+                        let _ = cr.fill();
+                        let fh = frac * h;
+                        cr.set_source_rgb(f64::from(c.r), f64::from(c.g), f64::from(c.b));
+                        cr.rectangle(x, h - fh, bw, fh);
+                        let _ = cr.fill();
+                        let _ = cr.restore();
+                    }
+                }
             }
         });
+        mojave_ui::widgets::follow_style(&area, |a, _| a.queue_draw());
         let v = values.clone();
         area.connect_query_tooltip(move |a, x, _, _, tip| {
             let v = v.borrow();

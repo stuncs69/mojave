@@ -50,6 +50,7 @@ pub fn drive(ctx: &Ctx) {
             last_loc.set(a.location());
             c.theme.animate_to(target(cfg, &c.clock.now()), OVERRIDE_TRANSITION);
         }
+        c.theme.set_style(a.style);
         c.theme.set_fonts(&a.ui_font, &a.mono_font, a.font_size);
     });
 }

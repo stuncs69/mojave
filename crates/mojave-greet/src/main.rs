@@ -3,12 +3,13 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
 
-use gtk::glib::translate::{ToGlibPtr, from_glib_none};
 use gtk::prelude::*;
 use gtk::{gdk, gio};
+use mojave_core::UiStyle;
 use mojave_core::greet::SOCKET_ENV;
 use mojave_greet::backend::{GreetdBackend, MockBackend};
 use mojave_greet::users::{self, User};
+use mojave_greet::x11::primary_monitor;
 use mojave_greet::{APP_ID, GreeterOptions, state};
 use mojave_platform::Platform;
 use mojave_platform::desktop_entry::{SessionEntry, scan_sessions, session_dirs};
@@ -16,21 +17,14 @@ use mojave_ui::standalone;
 use mojave_ui::wallpaper::WallpaperView;
 
 const NOTICE_ENV: &str = "MOJAVE_GREET_NOTICE";
+const STYLE_ENV: &str = "MOJAVE_GREET_STYLE";
 
-type PrimaryMonitorFn = unsafe extern "C" fn(*mut gdk::ffi::GdkDisplay) -> *mut gdk::ffi::GdkMonitor;
-
-fn primary_monitor(display: &gdk::Display) -> Option<gdk::Monitor> {
-    let first = || display.monitors().item(0).and_downcast::<gdk::Monitor>();
-    if !display.type_().name().contains("X11") {
-        return first();
-    }
-    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"gdk_x11_display_get_primary_monitor".as_ptr()) };
-    if sym.is_null() {
-        return first();
-    }
-    let get = unsafe { std::mem::transmute::<*mut libc::c_void, PrimaryMonitorFn>(sym) };
-    let ptr = unsafe { get(display.to_glib_none().0) };
-    if ptr.is_null() { first() } else { Some(unsafe { from_glib_none(ptr) }) }
+fn login_style() -> Option<UiStyle> {
+    let name = std::env::var(STYLE_ENV).ok().filter(|s| !s.is_empty())?;
+    Some(UiStyle::ALL.into_iter().find(|s| s.id() == name).unwrap_or_else(|| {
+        eprintln!("mojave-greet: unknown {STYLE_ENV} `{name}`; using modern");
+        UiStyle::Modern
+    }))
 }
 
 fn cover_other_monitors(app: &gtk::Application, ctx: &mojave_ui::Ctx, primary: &gdk::Monitor, main: &gtk::Window) {
@@ -68,7 +62,9 @@ const USAGE: &str = "usage: mojave-greet [--demo] [--windowed]
   --windowed    open a normal window instead of covering the screen
   --help        show this help
 
-Without --demo, the greeter connects to the login daemon socket named by GREETD_SOCK.";
+Without --demo, the greeter connects to the login daemon socket named by GREETD_SOCK.
+MOJAVE_GREET_STYLE (modern, classic, soft or console; mojave-login sets it from login.toml)
+picks the interface style.";
 
 fn options(demo: bool) -> Result<GreeterOptions, (String, u8)> {
     let sessions = scan_sessions(&session_dirs());
@@ -138,6 +134,9 @@ fn main() -> ExitCode {
     app.connect_activate(move |app| {
         let Some(opts) = opts.borrow_mut().take() else { return };
         let ctx = standalone::context(Platform::native(), false);
+        if let Some(style) = login_style() {
+            ctx.theme.set_style(style);
+        }
         let g = mojave_greet::build(&ctx, opts);
         let window = gtk::ApplicationWindow::builder()
             .application(app)

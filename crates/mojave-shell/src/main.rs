@@ -1,14 +1,18 @@
 mod bar;
 mod keys;
+mod placement;
 mod preview;
 mod session;
+mod shortcuts;
+mod switcher;
 mod tile_layout;
 mod tray;
+mod windows;
 
 use std::process::ExitCode;
 
 const USAGE: &str = "\
-usage: mojave-shell [--preview [--live] [--greeter] [--speed N] [--at HH:MM] [--screenshot FILE [--delay MS]]]
+usage: mojave-shell [--preview [--live] [--greeter] [--speed N] [--at HH:MM] [--open LIST] [--screenshot FILE [--delay MS]]]
 
   (no flags)        run the statusbar for a real session (bspwm on FreeBSD)
   --preview         simulate the complete desktop in a window
@@ -16,6 +20,9 @@ usage: mojave-shell [--preview [--live] [--greeter] [--speed N] [--at HH:MM] [--
   --greeter         start at the login screen (mock login)
   --speed N         time-lapse: run the preview clock N times faster (e.g. 600)
   --at HH:MM        start the preview clock at this time of day
+  --open LIST       open surfaces once the preview is up, comma separated: settings, files,
+                    monitor, console, launcher, control, notifications, shortcuts, switcher,
+                    notification (a sample with actions), osd. One popover at a time.
   --screenshot FILE render the preview to a PNG after --delay ms (default 2500), then quit
 ";
 
@@ -27,8 +34,15 @@ fn parse_hhmm(s: &str) -> Option<f64> {
 
 fn main() -> ExitCode {
     let mut preview = false;
-    let mut opts =
-        preview::Options { live: false, greeter: false, speed: None, at: None, screenshot: None, delay_ms: 2500 };
+    let mut opts = preview::Options {
+        live: false,
+        greeter: false,
+        speed: None,
+        at: None,
+        open: Vec::new(),
+        screenshot: None,
+        delay_ms: 2500,
+    };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
@@ -42,6 +56,11 @@ fn main() -> ExitCode {
             "--at" => match args.next().as_deref().and_then(parse_hhmm) {
                 Some(m) => opts.at = Some(m),
                 None => return usage_error("--at needs HH:MM"),
+            },
+            "--open" => match args.next().map(|v| preview::parse_open(&v)) {
+                Some(Ok(list)) => opts.open = list,
+                Some(Err(e)) => return usage_error(&e),
+                None => return usage_error("--open needs a list of surfaces"),
             },
             "--screenshot" => match args.next() {
                 Some(p) => opts.screenshot = Some(p),
@@ -58,9 +77,15 @@ fn main() -> ExitCode {
             other => return usage_error(&format!("unknown argument `{other}`")),
         }
     }
-    if !preview && (opts.live || opts.greeter || opts.speed.is_some() || opts.at.is_some() || opts.screenshot.is_some())
+    if !preview
+        && (opts.live
+            || opts.greeter
+            || opts.speed.is_some()
+            || opts.at.is_some()
+            || !opts.open.is_empty()
+            || opts.screenshot.is_some())
     {
-        return usage_error("--live, --greeter, --speed, --at and --screenshot only apply to --preview");
+        return usage_error("--live, --greeter, --speed, --at, --open and --screenshot only apply to --preview");
     }
     let code = if preview { preview::run(opts) } else { session::run() };
     if code == gtk::glib::ExitCode::SUCCESS { ExitCode::SUCCESS } else { ExitCode::FAILURE }
@@ -78,5 +103,12 @@ mod tests {
         assert_eq!(super::parse_hhmm("17:45"), Some(1065.0));
         assert_eq!(super::parse_hhmm("24:00"), None);
         assert_eq!(super::parse_hhmm("7"), None);
+    }
+
+    #[test]
+    fn open_list() {
+        use super::preview::{Surface, parse_open};
+        assert_eq!(parse_open("control, switcher,").unwrap(), [Surface::Control, Surface::Switcher]);
+        assert!(parse_open("control,bogus").is_err());
     }
 }

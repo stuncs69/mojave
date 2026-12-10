@@ -1,0 +1,26 @@
+popover,
+popover.background {
+  margin: 0;
+  padding: 0;
+}
+popover > contents,
+popover.menu > contents,
+popover.background > contents {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+popover > arrow,
+popover.background > arrow {
+  min-width: 0;
+  min-height: 0;
+  border: none;
+  box-shadow: none;
+}
+
+tooltip,
+tooltip.background {
+  margin: 0;
+  border-radius: 0;
+  box-shadow: none;
+}

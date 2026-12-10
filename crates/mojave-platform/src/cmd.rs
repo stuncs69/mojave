@@ -22,6 +22,7 @@ pub fn output_within(program: &str, args: &[&str], timeout: Duration) -> Result<
     }
 }
 
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn interactive(program: &str, args: &[&str], timeout: Duration) -> Result<()> {
     let out = captured(program, args, timeout)?;
     if out.status.success() {
@@ -82,6 +83,7 @@ pub fn spawn_detached(program: &str, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "freebsd"))]
 pub fn spawn_shell_detached(command_line: &str) -> Result<()> {
     spawn_detached("/bin/sh", &["-c", &format!("exec {command_line}")])
 }

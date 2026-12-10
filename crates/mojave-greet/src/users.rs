@@ -7,6 +7,12 @@ pub struct User {
     pub full_name: Option<String>,
 }
 
+impl User {
+    pub fn display_name(&self) -> &str {
+        self.full_name.as_deref().unwrap_or(&self.name)
+    }
+}
+
 #[cfg(target_os = "macos")]
 const MIN_UID: u32 = 500;
 #[cfg(not(target_os = "macos"))]
@@ -24,6 +30,10 @@ fn text(ptr: *const c_char) -> String {
     unsafe { CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
 }
 
+fn full_name(gecos: &str) -> Option<String> {
+    gecos.split(',').next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
 pub fn local_users() -> Vec<User> {
     let mut users = Vec::new();
     unsafe {
@@ -38,15 +48,22 @@ pub fn local_users() -> Vec<User> {
             if !is_login_user(&name, pw.pw_uid, &text(pw.pw_shell)) {
                 continue;
             }
-            let gecos = text(pw.pw_gecos);
-            let full_name = gecos.split(',').next().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
-            users.push(User { name, full_name });
+            users.push(User { name, full_name: full_name(&text(pw.pw_gecos)) });
         }
         libc::endpwent();
     }
     users.sort_by(|a, b| a.name.cmp(&b.name));
     users.dedup_by(|a, b| a.name == b.name);
     users
+}
+
+pub fn current() -> Option<User> {
+    let pw = unsafe { libc::getpwuid(libc::getuid()) };
+    if pw.is_null() {
+        return None;
+    }
+    let pw = unsafe { &*pw };
+    Some(User { name: text(pw.pw_name), full_name: full_name(&text(pw.pw_gecos)) })
 }
 
 #[cfg(test)]

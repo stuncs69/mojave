@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use mojave_core::ipc::{Event, Topic};
-use mojave_platform::PlatformError;
+use mojave_platform::{PlatformError, WmEvent};
 use tokio::time::{MissedTickBehavior, interval};
 
 use crate::daemon::Daemon;
@@ -40,8 +40,10 @@ pub fn watch_workspaces(daemon: &Arc<Daemon>) {
     let platform = daemon.platform.clone();
     let spawned = std::thread::Builder::new().name("mojaved-wm".into()).spawn(move || {
         loop {
-            let result = platform.wm.watch(&mut |ws| {
-                if let Some(d) = weak.upgrade() {
+            let result = platform.wm.watch(&mut |event| {
+                if let WmEvent::Workspaces(ws) = event
+                    && let Some(d) = weak.upgrade()
+                {
                     d.hub.broadcast(Event::Workspaces(ws));
                 }
             });

@@ -8,13 +8,15 @@ use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
+use mojave_core::UiStyle;
 use mojave_core::config::Action;
 use mojave_core::paths;
 use mojave_core::phase::{AppearanceMode, Phase};
 use mojave_core::system::AppEntry;
 use mojave_platform::clock::unix_now;
 use mojave_ui::standalone::AppSpec;
-use mojave_ui::widgets::{empty_state, hbox, kbd, label, vbox};
+use mojave_ui::theme::StyleLayers;
+use mojave_ui::widgets::{self, empty_state, hbox, kbd, label, vbox};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use rank::{Candidate, Field, History, Hit, rank};
@@ -39,14 +41,20 @@ window.mojave .mj-launcher-list > row { min-height: 30px; padding: 0 8px; border
 window.mojave .mj-launcher-list > row:selected .mj-icon { color: @mj_accent; }
 .mj-launcher-list .mj-icon { color: @mj_fg_muted; }
 ";
+const LAYERS: StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
 
-fn install_css() {
+fn install_css(ctx: &Ctx) {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let Some(display) = gdk::Display::default() else { return };
         let provider = gtk::CssProvider::new();
         provider.load_from_string(CSS);
         gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+        ctx.theme.add_style_layers(LAYERS);
     });
 }
 
@@ -134,6 +142,22 @@ fn builtins() -> Vec<Item> {
             &["alerts", "messages", "dnd"],
             Icon::Bell,
             Action::Notifications,
+        ),
+        action(
+            "shortcuts",
+            "Keyboard shortcuts",
+            "Every key chord at a glance",
+            &["keys", "keybindings", "hotkeys", "chords", "cheatsheet", "help"],
+            Icon::Keyboard,
+            Action::Shortcuts,
+        ),
+        action(
+            "switch-window",
+            "Switch windows",
+            "Pick an open window on any workspace",
+            &["windows", "alt tab", "switcher", "focus"],
+            Icon::Tiles,
+            Action::SwitchWindow,
         ),
         mode(AppearanceMode::Adaptive, "Adaptive", "Appearance: follow the time of day".into(), Icon::Adaptive),
     ];
@@ -223,13 +247,14 @@ struct Inner {
 }
 
 pub fn build(ctx: &Ctx) -> Launcher {
-    install_css();
+    install_css(ctx);
 
     let entry = gtk::Entry::builder().placeholder_text("Search apps and actions").hexpand(true).build();
     entry.update_property(&[gtk::accessible::Property::Label("Search apps and actions")]);
     let search = hbox(8);
     search.add_css_class("mj-launcher-search");
-    search.append(&IconView::new(Icon::Search, 14).widget);
+    search.append(&IconView::decorative(Icon::Search, 14).widget);
+    search.append(&widgets::console_text(">", &["mj-launcher-prompt"]));
     search.append(&entry);
 
     let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).can_focus(false).build();
@@ -249,6 +274,7 @@ pub fn build(ctx: &Ctx) -> Launcher {
     let footer = hbox(8);
     footer.add_css_class("mj-statusline");
     footer.append(&status);
+    footer.append(&widgets::console_text("↑↓ move  ↵ open  esc close", &[]));
 
     let root = vbox(0);
     root.add_css_class("mj-panel");
@@ -522,7 +548,7 @@ impl Inner {
 
 fn result_row(item: &Item, hit: &Hit) -> (gtk::ListBoxRow, gtk::Label) {
     let row_box = hbox(8);
-    row_box.append(&IconView::new(item.icon, 14).widget);
+    row_box.append(&IconView::decorative(item.icon, 14).widget);
 
     let name = gtk::Label::new(None);
     name.set_xalign(0.0);

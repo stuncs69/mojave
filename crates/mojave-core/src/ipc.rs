@@ -32,6 +32,7 @@ pub enum Request {
     Tray,
     TrayActivate { id: String, x: i32, y: i32 },
     TraySecondaryActivate { id: String, x: i32, y: i32 },
+    TrayContextMenu { id: String, x: i32, y: i32 },
     TrayScroll { id: String, delta: i32, vertical: bool },
     TrayMenu { id: String },
     TrayMenuClick { id: String, item: i32 },

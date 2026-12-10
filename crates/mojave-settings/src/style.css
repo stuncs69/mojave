@@ -37,3 +37,5 @@ window.mojave .mj-settings button.mj-chord { padding: 0 4px; min-height: 22px; }
 window.mojave .mj-settings entry.error { border-color: @mj_accent; }
 window.mojave .mj-settings .mj-error { color: @mj_accent; }
 window.mojave .mj-settings scale highlight { border-color: transparent; }
+
+window.mojave .mj-settings .mj-style-note { margin: 6px 2px 0; }

@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use mojave_core::config::{Config, Direction};
-use mojave_core::system::WorkspaceInfo;
+use mojave_core::system::{WindowInfo, WorkspaceInfo};
 use mojave_core::tiling::{Desktop, LayoutParams, Rect, WindowId};
 use mojave_ui::Ctx;
 
@@ -22,6 +22,15 @@ impl AppKind {
     pub fn single_instance(self) -> bool {
         matches!(self, AppKind::Settings | AppKind::Monitor)
     }
+
+    fn class(self) -> &'static str {
+        match self {
+            AppKind::Files => "mojave-files",
+            AppKind::Monitor => "mojave-monitor",
+            AppKind::Settings => "mojave-settings",
+            AppKind::Console => "XTerm",
+        }
+    }
 }
 
 struct Win {
@@ -38,6 +47,7 @@ struct Inner {
     stack: gtk::Stack,
     next_id: Cell<WindowId>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
+    focus_order: RefCell<Vec<WindowId>>,
 }
 
 #[derive(Clone)]
@@ -69,10 +79,29 @@ impl Wm {
             stack,
             next_id: Cell::new(1),
             listeners: RefCell::default(),
+            focus_order: RefCell::default(),
         }));
         wm.sync_areas();
+        let frames = gtk::CssProvider::new();
+        let frame_css = |t: &mojave_core::config::Tiling| {
+            format!(
+                ".mj-window {{ border-width: {}px; border-radius: {}px; }}\n\
+                 .mj-window.monocle {{ border-radius: 0; }}\n",
+                t.border_width, t.corner_radius
+            )
+        };
+        let last = RefCell::new(frame_css(&ctx.config.get().tiling));
+        frames.load_from_string(&last.borrow());
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &frames, mojave_ui::theme::STYLE_LAYER_PRIORITY);
+        }
         let weak = Rc::downgrade(&wm.0);
         ctx.config.connect_changed(move |cfg| {
+            let css = frame_css(&cfg.tiling);
+            if *last.borrow() != css {
+                frames.load_from_string(&css);
+                *last.borrow_mut() = css;
+            }
             if let Some(inner) = weak.upgrade() {
                 let wm = Wm(inner);
                 wm.resize(cfg.tiling.workspaces.max(1) as usize);
@@ -91,6 +120,11 @@ impl Wm {
     }
 
     fn changed(&self) {
+        if let Some(id) = self.0.desktop.borrow().active().focused() {
+            let mut order = self.0.focus_order.borrow_mut();
+            order.retain(|o| *o != id);
+            order.insert(0, id);
+        }
         self.relayout();
         let ls: Vec<_> = self.0.listeners.borrow().clone();
         for l in ls {
@@ -330,10 +364,27 @@ impl Wm {
             .collect()
     }
 
-    pub fn focused_title(&self) -> Option<String> {
+    pub fn windows(&self) -> Vec<WindowInfo> {
         let d = self.0.desktop.borrow();
-        let id = d.active().focused()?;
-        self.0.windows.borrow().get(&id).map(|w| w.title.borrow().clone())
+        let wins = self.0.windows.borrow();
+        let order = self.0.focus_order.borrow();
+        let focused = d.active().focused();
+        d.workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(desktop, ws)| ws.windows().into_iter().map(move |id| (desktop, id)))
+            .filter_map(|(desktop, id)| {
+                let w = wins.get(&id)?;
+                Some(WindowInfo {
+                    id,
+                    desktop: desktop as u32,
+                    title: w.title.borrow().clone(),
+                    class: w.kind.class().into(),
+                    focused: focused == Some(id),
+                    recency: order.iter().position(|o| *o == id).unwrap_or(order.len()) as u32,
+                })
+            })
+            .collect()
     }
 
     pub fn title_changed(&self) {

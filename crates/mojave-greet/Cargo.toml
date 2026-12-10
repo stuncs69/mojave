@@ -1,9 +1,10 @@
 [package]
 name = "mojave-greet"
-description = "Mojave Adaptive: graphical greeter speaking the greetd IPC protocol"
+description = "Mojave Adaptive: graphical greeter speaking the greetd IPC protocol, and the lock screen"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+default-run = "mojave-greet"
 
 [dependencies]
 mojave-core.workspace = true

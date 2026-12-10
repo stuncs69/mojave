@@ -1,20 +1,26 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk::gio;
-use gtk::glib;
 use gtk::prelude::*;
-use mojave_core::ipc::{Event, Request, Response, Topic};
+use gtk::{gdk, gio, glib, graphene};
+use mojave_core::ipc::{Client, Event, Request, Response, Topic};
 use mojave_core::tray::{TrayItem, TrayMenuItem, TrayStatus, TrayToggle};
 use mojave_ui::widgets::hbox;
 use mojave_ui::{Ctx, Icon, IconView, daemon};
 
 const ICON_SIZE: i32 = 16;
+const SCROLL_STEP_PX: f64 = 30.0;
+
+struct Entry {
+    item: Rc<RefCell<TrayItem>>,
+    button: gtk::Button,
+}
 
 pub struct Tray {
     pub widget: gtk::Box,
     ctx: Ctx,
-    entries: RefCell<Vec<(TrayItem, gtk::Button)>>,
+    origin: Rc<Cell<(i32, i32)>>,
+    entries: RefCell<Vec<Entry>>,
     paths: RefCell<Vec<String>>,
 }
 
@@ -39,6 +45,34 @@ fn send(ctx: &Ctx, req: Request) {
             report(&ctx, &e);
         }
     });
+}
+
+fn send_quietly(req: Request) {
+    glib::spawn_future_local(async move {
+        if let Err(e) = call(req).await {
+            eprintln!("mojave-shell: tray: {e}");
+        }
+    });
+}
+
+fn anchor(origin: (i32, i32), button: &gtk::Button) -> (i32, i32) {
+    let scale = button.scale_factor() as f32;
+    let point = button
+        .root()
+        .and_then(|root| button.compute_point(&root, &graphene::Point::new(0.0, button.height() as f32)))
+        .unwrap_or_else(graphene::Point::zero);
+    (origin.0 + (point.x() * scale).round() as i32, origin.1 + (point.y() * scale).round() as i32)
+}
+
+fn scroll_steps(acc: &Cell<f64>, dy: f64) -> i32 {
+    let mut total = acc.get();
+    if total * dy < 0.0 {
+        total = 0.0;
+    }
+    total += dy;
+    let steps = total.trunc();
+    acc.set(total - steps);
+    steps as i32
 }
 
 fn build_menu(items: &[TrayMenuItem], group: &gio::SimpleActionGroup, click: &Rc<dyn Fn(i32)>) -> gio::Menu {
@@ -106,19 +140,24 @@ async fn open_menu(ctx: Ctx, id: String, button: gtk::Button) {
     popover.popup();
 }
 
+fn snapshot() -> Option<Event> {
+    match Client::connect().ok()?.call(Request::Tray).ok()? {
+        Response::Tray(items) => Some(Event::Tray(items)),
+        _ => None,
+    }
+}
+
 impl Tray {
-    pub fn new(ctx: &Ctx) -> Rc<Tray> {
+    pub fn new(ctx: &Ctx, origin: Rc<Cell<(i32, i32)>>) -> Rc<Tray> {
         let widget = hbox(2);
         widget.set_valign(gtk::Align::Center);
         widget.set_visible(false);
-        let tray = Rc::new(Tray { widget, ctx: ctx.clone(), entries: RefCell::default(), paths: RefCell::default() });
+        let tray =
+            Rc::new(Tray { widget, ctx: ctx.clone(), origin, entries: RefCell::default(), paths: RefCell::default() });
 
-        let rx = daemon::subscribe(vec![Topic::Tray]);
+        let rx = daemon::subscribe_then(vec![Topic::Tray], snapshot);
         let t = tray.clone();
         glib::spawn_future_local(async move {
-            if let Ok(Response::Tray(items)) = call(Request::Tray).await {
-                t.update(items);
-            }
             while let Ok(event) = rx.recv().await {
                 if let Event::Tray(items) = event {
                     t.update(items);
@@ -130,34 +169,37 @@ impl Tray {
 
     fn update(&self, items: Vec<TrayItem>) {
         let mut old = self.entries.take();
-        let mut next: Vec<(TrayItem, gtk::Button)> = Vec::with_capacity(items.len());
+        let mut next: Vec<Entry> = Vec::with_capacity(items.len());
         let mut prev: Option<gtk::Button> = None;
         for item in items {
-            let reuse = old.iter().position(|(o, _)| *o == item).map(|i| old.swap_remove(i).1);
-            let button = match reuse {
-                Some(b) => b,
-                None => {
-                    if let Some(i) = old.iter().position(|(o, _)| o.id == item.id) {
-                        self.widget.remove(&old.swap_remove(i).1);
+            let entry = match old.iter().position(|e| e.item.borrow().id == item.id) {
+                Some(i) => {
+                    let entry = old.swap_remove(i);
+                    if *entry.item.borrow() != item {
+                        self.apply(&entry.button, &item, Some(&entry.item.borrow()));
+                        *entry.item.borrow_mut() = item;
                     }
-                    let b = self.build_button(&item);
-                    self.widget.append(&b);
-                    b
+                    entry
+                }
+                None => {
+                    let entry = self.build(item);
+                    self.widget.append(&entry.button);
+                    entry
                 }
             };
-            self.widget.reorder_child_after(&button, prev.as_ref());
-            prev = Some(button.clone());
-            next.push((item, button));
+            self.widget.reorder_child_after(&entry.button, prev.as_ref());
+            prev = Some(entry.button.clone());
+            next.push(entry);
         }
-        for (_, b) in old {
-            self.widget.remove(&b);
+        for e in old {
+            self.widget.remove(&e.button);
         }
-        self.widget.set_visible(next.iter().any(|(i, _)| i.status != TrayStatus::Passive));
+        self.widget.set_visible(next.iter().any(|e| e.item.borrow().status != TrayStatus::Passive));
         *self.entries.borrow_mut() = next;
     }
 
     fn icon(&self, item: &TrayItem) -> gtk::Widget {
-        let theme = gtk::gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
+        let theme = gdk::Display::default().map(|d| gtk::IconTheme::for_display(&d));
         if let (Some(theme), Some(path)) = (&theme, item.icon_theme_path.as_deref().filter(|p| !p.is_empty())) {
             let mut paths = self.paths.borrow_mut();
             if !paths.iter().any(|p| p == path) {
@@ -175,10 +217,10 @@ impl Tray {
             .as_ref()
             .filter(|p| p.width > 0 && p.height > 0 && p.argb.len() == p.width as usize * p.height as usize * 4)
         {
-            let texture = gtk::gdk::MemoryTexture::new(
+            let texture = gdk::MemoryTexture::new(
                 p.width,
                 p.height,
-                gtk::gdk::MemoryFormat::A8r8g8b8,
+                gdk::MemoryFormat::A8r8g8b8,
                 &glib::Bytes::from(&p.argb),
                 p.width as usize * 4,
             );
@@ -187,42 +229,67 @@ impl Tray {
         IconView::new(Icon::Info, ICON_SIZE).widget.upcast()
     }
 
-    fn build_button(&self, item: &TrayItem) -> gtk::Button {
+    fn apply(&self, button: &gtk::Button, item: &TrayItem, old: Option<&TrayItem>) {
+        let icon_changed = old.is_none_or(|o| {
+            (&o.icon_name, &o.icon_theme_path, &o.icon_pixmap)
+                != (&item.icon_name, &item.icon_theme_path, &item.icon_pixmap)
+        });
+        if icon_changed {
+            button.set_child(Some(&self.icon(item)));
+        }
         let tip = item.tooltip.as_deref().filter(|t| !t.is_empty()).unwrap_or(&item.title);
-        let button = gtk::Button::builder()
-            .child(&self.icon(item))
-            .tooltip_text(tip)
-            .css_classes(["mj-icon-button", "flat"])
-            .valign(gtk::Align::Center)
-            .visible(item.status != TrayStatus::Passive)
-            .build();
-        button.update_property(&[gtk::accessible::Property::Label(if item.title.is_empty() {
-            tip
-        } else {
-            &item.title
-        })]);
+        button.set_tooltip_text(Some(tip));
+        let name = if item.title.is_empty() { tip } else { &item.title };
+        button.update_property(&[gtk::accessible::Property::Label(name)]);
+        button.set_visible(item.status != TrayStatus::Passive);
         if item.status == TrayStatus::NeedsAttention {
             button.add_css_class("mj-attention");
+        } else {
+            button.remove_css_class("mj-attention");
         }
+    }
 
-        let (ctx, id, has_menu, item_is_menu) = (self.ctx.clone(), item.id.clone(), item.has_menu, item.item_is_menu);
-        let menu = {
-            let (ctx, id, button) = (ctx.clone(), id.clone(), button.clone());
+    fn build(&self, item: TrayItem) -> Entry {
+        let button = gtk::Button::builder()
+            .css_classes(["mj-icon-button", "flat", "mj-bar-item"])
+            .valign(gtk::Align::Center)
+            .build();
+        self.apply(&button, &item, None);
+        let item = Rc::new(RefCell::new(item));
+
+        let context_menu = {
+            let (ctx, item, origin, button) = (self.ctx.clone(), item.clone(), self.origin.clone(), button.downgrade());
             move || {
-                glib::spawn_future_local(open_menu(ctx.clone(), id.clone(), button.clone()));
+                let Some(button) = button.upgrade() else { return };
+                let (id, has_menu) = {
+                    let item = item.borrow();
+                    (item.id.clone(), item.has_menu)
+                };
+                if has_menu {
+                    glib::spawn_future_local(open_menu(ctx.clone(), id, button));
+                } else {
+                    let (x, y) = anchor(origin.get(), &button);
+                    send(&ctx, Request::TrayContextMenu { id, x, y });
+                }
             }
         };
 
         {
-            let (ctx, id, menu) = (ctx.clone(), id.clone(), menu.clone());
-            button.connect_clicked(move |_| {
+            let (ctx, item, origin, context_menu) =
+                (self.ctx.clone(), item.clone(), self.origin.clone(), context_menu.clone());
+            button.connect_clicked(move |button| {
+                let (id, has_menu, item_is_menu) = {
+                    let item = item.borrow();
+                    (item.id.clone(), item.has_menu, item.item_is_menu)
+                };
                 if item_is_menu {
-                    return menu();
+                    return context_menu();
                 }
-                let (ctx, id, menu) = (ctx.clone(), id.clone(), menu.clone());
+                let (x, y) = anchor(origin.get(), button);
+                let (ctx, context_menu) = (ctx.clone(), context_menu.clone());
                 glib::spawn_future_local(async move {
-                    if let Err(e) = call(Request::TrayActivate { id, x: 0, y: 0 }).await {
-                        if has_menu { menu() } else { report(&ctx, &e) }
+                    if let Err(e) = call(Request::TrayActivate { id, x, y }).await {
+                        if has_menu { context_menu() } else { report(&ctx, &e) }
                     }
                 });
             });
@@ -230,11 +297,13 @@ impl Tray {
 
         let click = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
         {
-            let (ctx, id) = (ctx.clone(), id.clone());
+            let (item, origin) = (item.clone(), self.origin.clone());
             click.connect_released(move |g, _, _, _| match g.current_button() {
-                gtk::gdk::BUTTON_SECONDARY if has_menu => menu(),
-                gtk::gdk::BUTTON_SECONDARY | gtk::gdk::BUTTON_MIDDLE => {
-                    send(&ctx, Request::TraySecondaryActivate { id: id.clone(), x: 0, y: 0 })
+                gdk::BUTTON_SECONDARY => context_menu(),
+                gdk::BUTTON_MIDDLE => {
+                    let Some(button) = g.widget().and_downcast::<gtk::Button>() else { return };
+                    let (x, y) = anchor(origin.get(), &button);
+                    send_quietly(Request::TraySecondaryActivate { id: item.borrow().id.clone(), x, y });
                 }
                 _ => {}
             });
@@ -242,12 +311,38 @@ impl Tray {
         button.add_controller(click);
 
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
-        scroll.connect_scroll(move |_, _, dy| {
-            let delta = if dy > 0.0 { 1 } else { -1 };
-            send(&ctx, Request::TrayScroll { id: id.clone(), delta, vertical: true });
-            glib::Propagation::Stop
-        });
+        let acc = Rc::new(Cell::new(0.0));
+        {
+            let (item, acc) = (item.clone(), acc.clone());
+            scroll.connect_scroll(move |ctl, _, dy| {
+                let dy = if ctl.unit() == gdk::ScrollUnit::Surface { dy / SCROLL_STEP_PX } else { dy };
+                let delta = scroll_steps(&acc, dy);
+                if delta != 0 {
+                    send_quietly(Request::TrayScroll { id: item.borrow().id.clone(), delta, vertical: true });
+                }
+                glib::Propagation::Stop
+            });
+        }
+        scroll.connect_scroll_end(move |_| acc.set(0.0));
         button.add_controller(scroll);
-        button
+        Entry { item, button }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touchpad_scrolling_sends_whole_steps() {
+        let acc = Cell::new(0.0);
+        let sent: Vec<i32> = [0.3, 0.3, 0.3, 0.3, 0.3].into_iter().map(|dy| scroll_steps(&acc, dy)).collect();
+        assert_eq!(sent, [0, 0, 0, 1, 0]);
+        assert!((acc.get() - 0.5).abs() < 1e-9);
+        assert_eq!(scroll_steps(&acc, -0.6), 0);
+        assert_eq!(scroll_steps(&acc, -0.6), -1);
+        let wheel = Cell::new(0.0);
+        assert_eq!(scroll_steps(&wheel, 1.0), 1);
+        assert_eq!(scroll_steps(&wheel, 3.4), 3);
     }
 }

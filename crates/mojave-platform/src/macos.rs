@@ -4,7 +4,8 @@ use std::time::{Duration, Instant};
 
 use mojave_core::config::{PowerProfile, ScreenshotMode};
 use mojave_core::system::{
-    AppEntry, AudioState, BatteryInfo, BatteryState, Link, LinkKind, NetworkState, WifiNetwork, WorkspaceInfo,
+    AppEntry, AudioOutput, AudioState, BatteryInfo, BatteryState, Link, LinkKind, NetworkState, WifiNetwork,
+    WifiSecurity, WorkspaceInfo,
 };
 
 use crate::sysinfo_monitor::SysinfoMonitor;
@@ -28,8 +29,23 @@ pub fn platform() -> Platform {
         network: Arc::new(MacNetwork::default()),
         wm: Arc::new(NoWindowManager),
         apps: Arc::new(MacApps),
+        input: Arc::new(NoInput),
+        media: Arc::new(NoMedia),
+        default_apps: Arc::new(NoDefaultApps),
     }
 }
+
+struct NoInput;
+
+impl crate::Input for NoInput {}
+
+struct NoMedia;
+
+impl crate::Media for NoMedia {}
+
+struct NoDefaultApps;
+
+impl crate::DefaultApps for NoDefaultApps {}
 
 struct Cached<T> {
     slot: Mutex<Option<(Instant, T)>>,
@@ -175,6 +191,37 @@ impl Audio for MacAudio {
         self.state.update(|s| s.muted = muted);
         Ok(())
     }
+
+    fn outputs(&self) -> Result<Vec<AudioOutput>> {
+        let current = switch_audio(&["-c", "-t", "output"])?;
+        Ok(parse_switch_audio(&switch_audio(&["-a", "-t", "output"])?, &current))
+    }
+
+    fn set_output(&self, id: &str) -> Result<()> {
+        switch_audio(&["-t", "output", "-s", id])?;
+        self.device.invalidate();
+        self.state.invalidate();
+        Ok(())
+    }
+}
+
+fn switch_audio(args: &[&str]) -> Result<String> {
+    cmd::output("SwitchAudioSource", args).map_err(|e| match e {
+        PlatformError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
+            PlatformError::Unsupported("choosing the audio output without SwitchAudioSource")
+        }
+        e => e,
+    })
+}
+
+fn parse_switch_audio(list: &str, current: &str) -> Vec<AudioOutput> {
+    let name = |line: &str| line.trim().trim_end_matches(" (output)").to_owned();
+    let current = name(current);
+    list.lines()
+        .map(name)
+        .filter(|n| !n.is_empty())
+        .map(|n| AudioOutput { default: n == current, id: n.clone(), name: n })
+        .collect()
 }
 
 fn parse_volume_settings(text: &str) -> Option<(f32, bool)> {
@@ -230,7 +277,11 @@ impl Display for MacDisplay {
             ScreenshotMode::Window => (&["-x", "-W", path], SHOT_TIMEOUT),
             ScreenshotMode::Area => (&["-x", "-i", path], SHOT_TIMEOUT),
         };
-        cmd::output_within("screencapture", args, timeout).map(drop)
+        cmd::interactive("screencapture", args, timeout)?;
+        match std::fs::metadata(path) {
+            Ok(m) if m.len() > 0 => Ok(()),
+            _ => Err(PlatformError::Cancelled),
+        }
     }
 
     fn idle_time(&self) -> Option<Duration> {
@@ -313,11 +364,11 @@ impl Network for MacNetwork {
         let Some(dev) = Self::wifi_device(&ports) else { return Vec::new() };
         let Ok(summary) = cmd::output("ipconfig", &["getsummary", dev]) else { return Vec::new() };
         let Some(ssid) = parse_summary_ssid(&summary) else { return Vec::new() };
-        let secured = summary_value(&summary, "Security").is_some_and(|s| !matches!(s, "None" | "Open" | "OPEN"));
+        let security = summary_value(&summary, "Security").map_or(WifiSecurity::Open, mac_security);
         vec![WifiNetwork {
             ssid: ssid.unwrap_or_else(|| dev.to_owned()),
             signal: 0,
-            secured,
+            security,
             connected: true,
             saved: true,
         }]
@@ -350,6 +401,18 @@ impl Network for MacNetwork {
             Err(PlatformError::Command(format!("networksetup: {}", out.trim())))
         }
     }
+
+    fn forget(&self, ssid: &str) -> Result<()> {
+        let ports = Self::ports();
+        let dev =
+            Self::wifi_device(&ports).ok_or(PlatformError::Unsupported("Wi-Fi on a Mac without Wi-Fi hardware"))?;
+        let out = cmd::output("networksetup", &["-removepreferredwirelessnetwork", dev, ssid])?;
+        self.state.invalidate();
+        if out.contains("Error") {
+            return Err(PlatformError::Command(format!("networksetup: {}", out.trim())));
+        }
+        Ok(())
+    }
 }
 
 fn parse_hardware_ports(text: &str) -> Vec<HardwarePort> {
@@ -370,7 +433,7 @@ fn parse_hardware_ports(text: &str) -> Vec<HardwarePort> {
 fn parse_hid_idle(text: &str) -> Option<Duration> {
     text.lines().find_map(|line| {
         let (key, value) = line.split_once('=')?;
-        (key.trim() == "\"HIDIdleTime\"").then(|| value.trim().parse().ok().map(Duration::from_nanos))?
+        key.trim_end().ends_with("\"HIDIdleTime\"").then(|| value.trim().parse().ok().map(Duration::from_nanos))?
     })
 }
 
@@ -379,6 +442,26 @@ fn summary_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
         let (k, v) = line.trim().split_once(" : ")?;
         (k == key).then(|| v.trim())
     })
+}
+
+fn mac_security(value: &str) -> WifiSecurity {
+    let v = value.to_ascii_uppercase();
+    let has = |k| v.contains(k);
+    if has("ENTERPRISE") || has("EAP") || has("8021X") {
+        WifiSecurity::Enterprise
+    } else if has("OWE") {
+        WifiSecurity::Owe
+    } else if has("TRANSITION") || has("WPA2") && has("WPA3") {
+        WifiSecurity::PskSae
+    } else if has("WPA3") || has("SAE") {
+        WifiSecurity::Sae
+    } else if has("WPA") || has("PSK") || has("PERSONAL") {
+        WifiSecurity::Psk
+    } else if has("WEP") {
+        WifiSecurity::Wep
+    } else {
+        WifiSecurity::Open
+    }
 }
 
 fn parse_summary_ssid(text: &str) -> Option<Option<String>> {
@@ -397,7 +480,7 @@ impl WindowManager for NoWindowManager {
         Err(PlatformError::Unsupported("bspwm workspaces on macOS"))
     }
 
-    fn watch(&self, _on_change: &mut dyn FnMut(Vec<WorkspaceInfo>)) -> Result<()> {
+    fn watch(&self, _on_change: &mut dyn FnMut(crate::WmEvent)) -> Result<()> {
         Err(PlatformError::Unsupported("bspwm events on macOS"))
     }
 
@@ -501,6 +584,16 @@ mod tests {
     }
 
     #[test]
+    fn switch_audio_outputs() {
+        let list = "MacBook Air Speakers\nLG UltraFine Display Audio (output)\n\n";
+        let outs = parse_switch_audio(list, "LG UltraFine Display Audio\n");
+        assert_eq!(
+            outs.iter().map(|o| (o.id.as_str(), o.default)).collect::<Vec<_>>(),
+            [("MacBook Air Speakers", false), ("LG UltraFine Display Audio", true)]
+        );
+    }
+
+    #[test]
     fn volume_settings() {
         let text = "output volume:71, input volume:53, alert volume:100, output muted:false\n";
         assert_eq!(parse_volume_settings(text), Some((0.71, false)));
@@ -528,6 +621,19 @@ mod tests {
         let redacted = "<dictionary> {\n  BSSID : <redacted>\n  IPv4 : <array> {\n  }\n  SSID : <redacted>\n  Security : WPA2_PSK\n}\n";
         assert_eq!(parse_summary_ssid(redacted), Some(None));
         assert_eq!(summary_value(redacted, "Security"), Some("WPA2_PSK"));
+        let kinds = ["WPA2_PSK", "WPA3_SAE", "WPA3_Transition", "WPA2_Enterprise", "WEP", "None", "OWE"];
+        assert_eq!(
+            kinds.map(mac_security),
+            [
+                WifiSecurity::Psk,
+                WifiSecurity::Sae,
+                WifiSecurity::PskSae,
+                WifiSecurity::Enterprise,
+                WifiSecurity::Wep,
+                WifiSecurity::Open,
+                WifiSecurity::Owe
+            ]
+        );
         assert_eq!(parse_summary_ssid("<dictionary> {\n  SSID : home net\n}\n"), Some(Some("home net".into())));
         assert_eq!(parse_summary_ssid("<dictionary> {\n  InterfaceType : WiFi\n}\n"), None);
     }

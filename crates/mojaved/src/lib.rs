@@ -1,10 +1,14 @@
 mod actions;
 mod appearance;
+mod autostart;
 mod clock;
 mod daemon;
 #[cfg(feature = "dbus")]
 mod dbus;
+mod devd;
+mod hardware;
 mod hub;
+mod lock;
 mod mpris;
 mod power;
 #[cfg(feature = "dbus")]
@@ -26,6 +30,7 @@ pub struct Options {
     pub socket: PathBuf,
     pub config: PathBuf,
     pub platform: Platform,
+    pub autostart: bool,
 }
 
 impl Options {
@@ -34,6 +39,7 @@ impl Options {
             socket: mojave_core::paths::socket_path(),
             config: mojave_core::paths::config_file(),
             platform: Platform::native(),
+            autostart: true,
         }
     }
 }
@@ -46,7 +52,7 @@ pub enum Control {
 
 pub async fn run(options: Options, mut control: mpsc::Receiver<Control>) -> io::Result<()> {
     let listener = server::bind(&options.socket)?;
-    let daemon = Arc::new(Daemon::new(options.platform, options.config));
+    let daemon = Arc::new(Daemon::new(lock::supervise(options.platform), options.config));
     eprintln!(
         "mojaved: listening on {} (platform {}, config {})",
         options.socket.display(),
@@ -60,6 +66,7 @@ pub async fn run(options: Options, mut control: mpsc::Receiver<Control>) -> io::
         tokio::spawn(tasks::config_poll(daemon.clone())),
         tokio::spawn(power::battery(daemon.clone())),
         tokio::spawn(power::idle(daemon.clone())),
+        tokio::spawn(hardware::task(daemon.clone())),
     ];
     #[cfg(feature = "dbus")]
     tasks.extend([
@@ -67,6 +74,11 @@ pub async fn run(options: Options, mut control: mpsc::Receiver<Control>) -> io::
         tokio::spawn(tray::serve(daemon.clone())),
         tokio::spawn(screensaver::serve(daemon.clone())),
     ]);
+    #[cfg(target_os = "freebsd")]
+    tasks.push(tokio::spawn(devd::watch(daemon.clone())));
+    if options.autostart {
+        tasks.push(tokio::spawn(autostart::run(daemon.clone())));
+    }
     tasks::watch_workspaces(&daemon);
 
     let serve = server::serve(listener, daemon.clone());

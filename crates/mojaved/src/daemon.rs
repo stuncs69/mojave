@@ -29,10 +29,12 @@ pub struct Daemon {
     pub config_path: PathBuf,
     pub hub: Hub,
     pub appearance_wake: Notify,
+    pub hardware: crate::hardware::Wake,
     started: Instant,
     state: Mutex<State>,
     pub inhibitors: Mutex<HashMap<u32, String>>,
     pub tray: crate::tray::TrayState,
+    pub own_suspend: Arc<Mutex<Option<Instant>>>,
 }
 
 pub struct Caller {
@@ -72,10 +74,12 @@ impl Daemon {
             config_path,
             hub: Hub::new(),
             appearance_wake: Notify::new(),
+            hardware: crate::hardware::Wake::default(),
             started: Instant::now(),
             state: Mutex::new(state),
             inhibitors: Mutex::default(),
             tray: crate::tray::TrayState::default(),
+            own_suspend: Arc::default(),
         }
     }
 
@@ -152,6 +156,7 @@ impl Daemon {
             request @ (Request::Tray
             | Request::TrayActivate { .. }
             | Request::TraySecondaryActivate { .. }
+            | Request::TrayContextMenu { .. }
             | Request::TrayScroll { .. }
             | Request::TrayMenu { .. }
             | Request::TrayMenuClick { .. }) => crate::tray::handle(self, request).await,
@@ -289,6 +294,9 @@ impl Daemon {
         let dnd_changed = st.store.do_not_disturb != n.do_not_disturb;
         st.store.do_not_disturb = n.do_not_disturb;
         let appearance_changed = st.config.appearance != config.appearance;
+        let hardware_changed = st.config.displays != config.displays
+            || st.config.tiling.workspaces != config.tiling.workspaces
+            || st.config.input != config.input;
         st.config = config;
         if dnd_changed {
             self.hub.broadcast(Event::DoNotDisturb { enabled: st.store.do_not_disturb });
@@ -296,6 +304,9 @@ impl Daemon {
         self.hub.broadcast(Event::ConfigChanged);
         if appearance_changed {
             self.appearance_wake.notify_one();
+        }
+        if hardware_changed {
+            self.hardware.config.notify_one();
         }
     }
 }

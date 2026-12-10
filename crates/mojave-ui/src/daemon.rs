@@ -13,6 +13,13 @@ use crate::Ctx;
 const RETRY: Duration = Duration::from_secs(5);
 
 pub fn subscribe(topics: Vec<Topic>) -> async_channel::Receiver<Event> {
+    subscribe_then(topics, || None)
+}
+
+pub fn subscribe_then(
+    topics: Vec<Topic>,
+    snapshot: impl Fn() -> Option<Event> + Send + 'static,
+) -> async_channel::Receiver<Event> {
     let (tx, rx) = async_channel::bounded(64);
     thread::Builder::new()
         .name("mojaved-events".into())
@@ -21,6 +28,11 @@ pub fn subscribe(topics: Vec<Topic>) -> async_channel::Receiver<Event> {
                 if let Ok(mut client) = Client::connect()
                     && matches!(client.call(Request::Subscribe { topics: topics.clone() }), Ok(Response::Ok))
                 {
+                    if let Some(event) = snapshot()
+                        && tx.send_blocking(event).is_err()
+                    {
+                        return;
+                    }
                     while let Ok(event) = client.next_event() {
                         if tx.send_blocking(event).is_err() {
                             return;
@@ -43,7 +55,7 @@ pub async fn request(req: Request) -> io::Result<Response> {
         .unwrap_or_else(|_| Err(io::Error::other("mojaved request thread panicked")))
 }
 
-pub fn bridge(ctx: &Ctx) {
+pub fn bridge(ctx: &Ctx, run_actions: bool) {
     let ids: Rc<RefCell<HashMap<u32, u32>>> = Rc::default();
 
     let applying = Rc::new(Cell::new(false));
@@ -76,7 +88,11 @@ pub fn bridge(ctx: &Ctx) {
         });
     }
 
-    let rx = subscribe(vec![Topic::Notifications, Topic::Config, Topic::Actions]);
+    let mut topics = vec![Topic::Notifications, Topic::Config];
+    if run_actions {
+        topics.push(Topic::Actions);
+    }
+    let rx = subscribe(topics);
     let ctx = ctx.clone();
     glib::spawn_future_local(async move {
         while let Ok(event) = rx.recv().await {

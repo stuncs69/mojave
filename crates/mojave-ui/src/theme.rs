@@ -1,9 +1,12 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gtk::gdk;
 use gtk::glib;
+use gtk::prelude::*;
+use mojave_core::UiStyle;
+use mojave_core::config::DEFAULT_UI_FONT;
 use mojave_theme::{Appearance, Tokens};
 
 use crate::ctx::Listeners;
@@ -11,13 +14,33 @@ use crate::ctx::Listeners;
 const STYLE: &str = include_str!("style.css");
 const FRAME: Duration = Duration::from_millis(33);
 
+const UI_LAYERS: StyleLayers = &[
+    (UiStyle::Classic, include_str!("styles/classic.css")),
+    (UiStyle::Soft, include_str!("styles/soft.css")),
+    (UiStyle::Console, include_str!("styles/console.css")),
+];
+
+const NO_COMPOSITOR: &str = include_str!("styles/no-compositor.css");
+const NO_COMPOSITOR_CLASSIC: &str = "popover > contents, popover.menu > contents, popover.background > contents, tooltip, tooltip.background { box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo; }\n";
+const NO_COMPOSITOR_SOFT: &str = "popover > contents, popover.menu > contents, popover.background > contents, tooltip, tooltip.background { border: 1px solid @mj_border_strong; }\n";
+
+pub type StyleLayers = &'static [(UiStyle, &'static str)];
+
+pub const STYLE_LAYER_PRIORITY: u32 = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1;
+
 struct Inner {
+    display: gdk::Display,
     palette: gtk::CssProvider,
     fonts: gtk::CssProvider,
+    compositing: gtk::CssProvider,
     current: RefCell<Appearance>,
     last_css: RefCell<String>,
     anim: RefCell<Option<glib::SourceId>>,
     listeners: Listeners<Appearance>,
+    style: Cell<UiStyle>,
+    layers: RefCell<Vec<(gtk::CssProvider, StyleLayers)>>,
+    style_listeners: Listeners<UiStyle>,
+    font_args: RefCell<(String, String, f32)>,
 }
 
 #[derive(Clone)]
@@ -29,22 +52,69 @@ impl ThemeController {
         base.load_from_string(STYLE);
         let palette = gtk::CssProvider::new();
         let fonts = gtk::CssProvider::new();
+        let compositing = gtk::CssProvider::new();
         let prio = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
 
         gtk::style_context_add_provider_for_display(display, &palette, prio);
         gtk::style_context_add_provider_for_display(display, &base, prio);
-        gtk::style_context_add_provider_for_display(display, &fonts, prio);
+        gtk::style_context_add_provider_for_display(display, &fonts, STYLE_LAYER_PRIORITY + 1);
+        gtk::style_context_add_provider_for_display(display, &compositing, STYLE_LAYER_PRIORITY + 1);
         let this = ThemeController(Rc::new(Inner {
+            display: display.clone(),
             palette,
             fonts,
+            compositing,
             current: RefCell::new(initial),
             last_css: RefCell::new(String::new()),
             anim: RefCell::new(None),
             listeners: RefCell::new(Vec::new()),
+            style: Cell::new(UiStyle::Modern),
+            layers: RefCell::new(Vec::new()),
+            style_listeners: RefCell::new(Vec::new()),
+            font_args: RefCell::new((DEFAULT_UI_FONT.into(), "Iosevka".into(), 10.0)),
         }));
-        this.set_fonts("IBM Plex Sans", "Iosevka", 10.0);
+        this.add_style_layers(UI_LAYERS);
+        this.load_fonts();
+        this.load_compositing();
+        let weak = Rc::downgrade(&this.0);
+        display.connect_notify_local(Some("composited"), move |_, _| {
+            if let Some(inner) = weak.upgrade() {
+                ThemeController(inner).load_compositing();
+            }
+        });
         this.apply(initial);
         this
+    }
+
+    pub fn style(&self) -> UiStyle {
+        self.0.style.get()
+    }
+
+    pub fn add_style_layers(&self, layers: StyleLayers) {
+        let provider = gtk::CssProvider::new();
+        provider.load_from_string(layer_css(layers, self.style()));
+        gtk::style_context_add_provider_for_display(&self.0.display, &provider, STYLE_LAYER_PRIORITY);
+        self.0.layers.borrow_mut().push((provider, layers));
+    }
+
+    pub fn set_style(&self, style: UiStyle) {
+        if self.0.style.replace(style) == style {
+            return;
+        }
+        for (provider, layers) in self.0.layers.borrow().iter() {
+            provider.load_from_string(layer_css(layers, style));
+        }
+        self.load_fonts();
+        self.load_compositing();
+        crate::widgets::style_changed(style);
+        let listeners: Vec<_> = self.0.style_listeners.borrow().clone();
+        for l in listeners {
+            l(&style);
+        }
+    }
+
+    pub fn connect_style(&self, f: impl Fn(&UiStyle) + 'static) {
+        self.0.style_listeners.borrow_mut().push(Rc::new(f));
     }
 
     pub fn appearance(&self) -> Appearance {
@@ -100,15 +170,36 @@ impl ThemeController {
     }
 
     pub fn set_fonts(&self, ui: &str, mono: &str, size_pt: f32) {
+        *self.0.font_args.borrow_mut() = (ui.into(), mono.into(), size_pt);
+        self.load_fonts();
+    }
+
+    fn load_fonts(&self) {
+        let (ui, mono, size_pt) = self.0.font_args.borrow().clone();
+        let style = self.style();
         let q = |s: &str| s.replace(['"', '\\', ';', '}'], "");
+        let ui = match style {
+            UiStyle::Console => format!("\"{}\", \"Iosevka\", \"IBM Plex Mono\"", q(&mono)),
+            _ if ui == DEFAULT_UI_FONT => format!("\"{}\"", style.ui_font()),
+            _ => format!("\"{}\"", q(&ui)),
+        };
         let css = format!(
-            "window.mojave {{ font-family: \"{ui}\", \"IBM Plex Sans\", \"Helvetica Neue\", \"DejaVu Sans\", sans-serif; font-size: {size:.1}pt; }}\n\
+            "window.mojave {{ font-family: {ui}, \"IBM Plex Sans\", \"Helvetica Neue\", \"DejaVu Sans\", sans-serif; font-size: {size:.1}pt; }}\n\
              .mj-mono, .mj-num, .mj-kbd, .mj-ws, .mj-badge {{ font-family: \"{mono}\", \"Iosevka\", \"Iosevka Term\", \"SF Mono\", Menlo, \"DejaVu Sans Mono\", monospace; }}\n",
-            ui = q(ui),
-            mono = q(mono),
+            mono = q(&mono),
             size = size_pt.clamp(7.0, 16.0),
         );
         self.0.fonts.load_from_string(&css);
+    }
+
+    fn load_compositing(&self) {
+        let tail = match self.style() {
+            UiStyle::Classic => NO_COMPOSITOR_CLASSIC,
+            UiStyle::Soft => NO_COMPOSITOR_SOFT,
+            _ => "",
+        };
+        let css = if self.0.display.is_composited() { String::new() } else { format!("{NO_COMPOSITOR}{tail}") };
+        self.0.compositing.load_from_string(&css);
     }
 
     fn cancel(&self) {
@@ -133,4 +224,8 @@ impl ThemeController {
             l(&look);
         }
     }
+}
+
+fn layer_css(layers: StyleLayers, style: UiStyle) -> &'static str {
+    layers.iter().find(|(s, _)| *s == style).map_or("", |(_, css)| css)
 }

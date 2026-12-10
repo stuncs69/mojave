@@ -100,11 +100,41 @@ pub struct NetworkState {
     pub link: Option<Link>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WifiSecurity {
+    #[default]
+    Open,
+    Owe,
+    Wep,
+    Psk,
+    Sae,
+    PskSae,
+    Enterprise,
+}
+
+impl WifiSecurity {
+    pub fn needs_password(self) -> bool {
+        matches!(self, Self::Psk | Self::Sae | Self::PskSae)
+    }
+
+    pub fn unsupported(self) -> Option<&'static str> {
+        match self {
+            Self::Wep => Some("uses WEP, which is insecure and not supported. Switch the router to WPA2 or WPA3."),
+            Self::Enterprise => {
+                Some("is a WPA Enterprise (802.1X) network. Add it to /etc/wpa_supplicant.conf to use it.")
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct WifiNetwork {
     pub ssid: String,
     pub signal: u8,
-    pub secured: bool,
+    #[serde(default)]
+    pub security: WifiSecurity,
     pub connected: bool,
     #[serde(default)]
     pub saved: bool,
@@ -130,4 +160,128 @@ pub struct AppEntry {
     pub keywords: Vec<String>,
     pub categories: Vec<String>,
     pub terminal: bool,
+    #[serde(default)]
+    pub mime_types: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Resolution {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Display for Resolution {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)
+    }
+}
+
+impl std::str::FromStr for Resolution {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, String> {
+        let (w, h) = s.split_once('x').unwrap_or_default();
+        match (w.parse(), h.parse()) {
+            (Ok(width), Ok(height)) if width > 0 && height > 0 => Ok(Resolution { width, height }),
+            _ => Err(format!("`{s}` is not a resolution like 1920x1080")),
+        }
+    }
+}
+
+impl TryFrom<String> for Resolution {
+    type Error = String;
+
+    fn try_from(s: String) -> Result<Self, String> {
+        s.parse()
+    }
+}
+
+impl From<Resolution> for String {
+    fn from(r: Resolution) -> String {
+        r.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Geometry {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputMode {
+    pub size: Resolution,
+    pub current: bool,
+    pub preferred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputInfo {
+    pub name: String,
+    pub connected: bool,
+    pub primary: bool,
+    pub geometry: Option<Geometry>,
+    pub modes: Vec<OutputMode>,
+}
+
+impl OutputInfo {
+    pub fn enabled(&self) -> bool {
+        self.geometry.is_some()
+    }
+
+    pub fn preferred(&self) -> Option<Resolution> {
+        self.modes.iter().find(|m| m.preferred).or(self.modes.first()).map(|m| m.size)
+    }
+
+    pub fn current(&self) -> Option<Resolution> {
+        self.modes.iter().find(|m| m.current).map(|m| m.size)
+    }
+
+    pub fn has_mode(&self, size: Resolution) -> bool {
+        self.modes.iter().any(|m| m.size == size)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PointerFeatures {
+    pub tap_to_click: bool,
+    pub natural_scrolling: bool,
+    pub pointer_speed: bool,
+    pub disable_while_typing: bool,
+}
+
+impl PointerFeatures {
+    pub fn any(self) -> bool {
+        self.tap_to_click || self.natural_scrolling || self.pointer_speed || self.disable_while_typing
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PointerDevice {
+    pub id: u32,
+    pub name: String,
+    pub touchpad: bool,
+    pub features: PointerFeatures,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AudioOutput {
+    pub id: String,
+    pub name: String,
+    pub default: bool,
+}
+
+pub const MIN_BRIGHTNESS: f32 = 0.05;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct WindowInfo {
+    pub id: u64,
+    pub desktop: u32,
+    pub title: String,
+    pub class: String,
+    pub focused: bool,
+    pub recency: u32,
 }

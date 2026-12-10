@@ -2,6 +2,7 @@ pub mod auth;
 pub mod config;
 pub mod pam;
 mod server;
+pub mod unlock;
 pub mod utmp;
 pub mod worker;
 pub mod xauth;

@@ -1,0 +1,44 @@
+.mj-notification:not(.compact) {
+  margin: 0 3px 3px 0;
+  padding: 0 0 8px 0;
+  border: 1px solid @mj_border_strong;
+  border-radius: 0;
+  box-shadow: 3px 3px 0 alpha(black, 0.28);
+}
+.mj-notification.critical { border-color: @mj_accent; }
+.mj-notification.strip .mj-notify-head {
+  min-height: 24px;
+  padding: 0 2px 0 8px;
+  background-color: @mj_accent;
+  color: @mj_accent_fg;
+}
+.mj-notification.strip .mj-notify-head .mj-caption { font-size: 1em; color: @mj_accent_fg; }
+.mj-notification.strip .mj-notify-head > label:not(.mj-num) { font-weight: 600; }
+.mj-notification.strip .mj-notify-head .mj-notify-glyph { color: @mj_accent_fg; }
+window.mojave .mj-notification.strip button.mj-notify-close { margin: 0; color: @mj_accent_fg; }
+window.mojave .mj-notification.strip button.mj-notify-close:hover { background-color: alpha(@mj_accent_fg, 0.18); }
+.mj-notification.strip .mj-notify-text { margin: 6px 10px 0 10px; }
+window.mojave .mj-notify-actions { margin-top: 6px; }
+window.mojave .mj-notify-actions button { min-height: 24px; }
+
+.mj-notify-history > .mj-toolbar {
+  min-height: 24px;
+  background-color: @mj_accent;
+  border-bottom: 1px solid @mj_border_strong;
+}
+.mj-notify-history > .mj-toolbar label { color: @mj_accent_fg; }
+.mj-notify-history > .mj-toolbar .mj-heading { font-weight: 600; }
+window.mojave .mj-notify-history > .mj-toolbar button { color: @mj_accent_fg; }
+window.mojave .mj-notify-history > .mj-toolbar button:hover,
+window.mojave .mj-notify-history > .mj-toolbar button:checked { background-color: alpha(@mj_accent_fg, 0.18); }
+window.mojave .mj-notify-history > .mj-toolbar button.mj-notify-dnd:checked .mj-icon { color: @mj_accent_fg; }
+.mj-notify-history .mj-section { font-weight: 600; color: @mj_fg; }
+.mj-notification.compact { padding: 6px 10px; }
+
+.mj-osd levelbar trough {
+  min-height: 8px;
+  border-radius: 0;
+  background-color: @mj_sunken;
+  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
+}
+.mj-osd levelbar block.filled { border-radius: 0; background-color: @mj_accent; }

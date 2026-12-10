@@ -1,5 +1,5 @@
 use mojave_core::config::PowerProfile;
-use mojave_core::system::{BatteryInfo, BatteryState, WifiNetwork};
+use mojave_core::system::{AudioOutput, BatteryInfo, BatteryState, WifiNetwork, WifiSecurity};
 
 pub fn powerd_flags(profile: PowerProfile) -> &'static str {
     match profile {
@@ -63,14 +63,49 @@ pub fn mixer(text: &str) -> Option<(f32, bool)> {
     Some((volume?, muted))
 }
 
-pub fn sndstat_default(text: &str) -> Option<String> {
-    let line = text.lines().find(|l| l.starts_with("pcm") && l.trim_end().ends_with(" default"))?;
-    let (unit, rest) = line.split_once(':')?;
-    let desc = rest.split_once('<').and_then(|(_, r)| r.split_once('>')).map(|(d, _)| d.trim());
-    Some(match desc {
-        Some(desc) if !desc.is_empty() => format!("{desc} ({unit})"),
-        _ => unit.to_owned(),
+struct Pcm<'a> {
+    unit: &'a str,
+    desc: &'a str,
+    play: bool,
+    default: bool,
+}
+
+fn pcms(text: &str) -> impl Iterator<Item = Pcm<'_>> {
+    text.lines().filter_map(|line| {
+        let (unit, rest) = line.split_once(':')?;
+        pcm_unit(unit)?;
+        let (desc, tail) = rest.split_once('<').and_then(|(_, r)| r.rsplit_once('>')).unwrap_or(("", rest));
+        let mode = tail.split_once('(').and_then(|(_, m)| m.split_once(')')).map(|(m, _)| m);
+        let play = mode.is_none_or(|m| {
+            m.contains("play") || m.split_once('p').is_some_and(|(n, _)| n.parse::<u32>().is_ok_and(|n| n > 0))
+        });
+        let default = tail.split(|c: char| c.is_whitespace() || c == '(' || c == ')').any(|t| t == "default");
+        Some(Pcm { unit, desc: desc.trim(), play, default })
     })
+}
+
+pub fn pcm_unit(id: &str) -> Option<u32> {
+    id.strip_prefix("pcm").filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))?.parse().ok()
+}
+
+pub fn sndstat_default(text: &str) -> Option<String> {
+    let pcm = pcms(text).find(|p| p.default)?;
+    Some(if pcm.desc.is_empty() { pcm.unit.to_owned() } else { format!("{} ({})", pcm.desc, pcm.unit) })
+}
+
+pub fn sndstat_outputs(text: &str) -> Vec<AudioOutput> {
+    let pcms: Vec<Pcm> = pcms(text).filter(|p| p.play).collect();
+    pcms.iter()
+        .map(|p| {
+            let shared = pcms.iter().filter(|o| o.desc == p.desc).count() > 1;
+            let name = match p.desc {
+                "" => p.unit.to_owned(),
+                desc if shared => format!("{desc} ({})", p.unit),
+                desc => desc.to_owned(),
+            };
+            AudioOutput { id: p.unit.to_owned(), name, default: p.default }
+        })
+        .collect()
 }
 
 pub fn backlight(text: &str) -> Option<f32> {
@@ -98,7 +133,7 @@ pub fn scan_results(text: &str, current: Option<&str>) -> Vec<WifiNetwork> {
         }
         let ssid = unescape_ssid(ssid);
         let signal = signal_quality(dbm);
-        let secured = ["WPA", "RSN", "WEP", "SAE", "OWE"].iter().any(|k| flags.contains(k));
+        let security = wifi_security(flags);
         match out.iter_mut().find(|n| n.ssid == ssid) {
             Some(existing) => {
                 if signal > existing.signal {
@@ -107,12 +142,72 @@ pub fn scan_results(text: &str, current: Option<&str>) -> Vec<WifiNetwork> {
             }
             None => {
                 let connected = current == Some(ssid.as_str());
-                out.push(WifiNetwork { ssid, signal, secured, connected, saved: false })
+                out.push(WifiNetwork { ssid, signal, security, connected, saved: false })
             }
         }
     }
     out.sort_by(|a, b| b.signal.cmp(&a.signal).then_with(|| a.ssid.cmp(&b.ssid)));
     out
+}
+
+pub fn wifi_security(flags: &str) -> WifiSecurity {
+    let (mut psk, mut sae, mut owe, mut eap, mut wep) = (false, false, false, false, false);
+    for token in flags.split(['[', ']']) {
+        wep |= token == "WEP";
+        let Some(rest) = token.strip_prefix("WPA").or_else(|| token.strip_prefix("RSN")) else { continue };
+        let words: Vec<&str> = rest.split(['-', '+', '/']).collect();
+        let has = |w| words.contains(&w);
+        let (p, s, o) = (has("PSK"), has("SAE"), has("OWE"));
+        (psk, sae, owe) = (psk | p, sae | s, owe | o);
+        eap |= !(p || s || o);
+    }
+    match (psk, sae) {
+        (true, true) => WifiSecurity::PskSae,
+        (false, true) => WifiSecurity::Sae,
+        (true, false) => WifiSecurity::Psk,
+        _ if owe => WifiSecurity::Owe,
+        _ if eap => WifiSecurity::Enterprise,
+        _ if wep => WifiSecurity::Wep,
+        _ => WifiSecurity::Open,
+    }
+}
+
+pub fn network_fields(
+    ssid: &str,
+    security: WifiSecurity,
+    psk: Option<&str>,
+    caps: &str,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let can = |akm| caps.split_whitespace().any(|c| c == akm);
+    let (key_mgmt, pmf) = match security {
+        WifiSecurity::Open => ("NONE", None),
+        WifiSecurity::Owe if can("OWE") => ("OWE", Some("2")),
+        WifiSecurity::Psk => ("WPA-PSK", None),
+        WifiSecurity::PskSae if can("SAE") => ("WPA-PSK SAE", Some("1")),
+        WifiSecurity::PskSae => ("WPA-PSK", None),
+        WifiSecurity::Sae if can("SAE") => ("SAE", Some("2")),
+        WifiSecurity::Owe => {
+            return Err(format!("`{ssid}` uses Enhanced Open, which this Wi-Fi driver doesn't support."));
+        }
+        WifiSecurity::Sae => {
+            return Err(format!(
+                "`{ssid}` only allows WPA3, which this Wi-Fi driver doesn't support. Turn on WPA2/WPA3 mode on the router."
+            ));
+        }
+        WifiSecurity::Wep | WifiSecurity::Enterprise => {
+            return Err(format!("`{ssid}` {}", security.unsupported().unwrap_or_default()));
+        }
+    };
+    let mut fields = vec![("ssid", ssid_hex(ssid)), ("key_mgmt", key_mgmt.to_owned())];
+    fields.extend(pmf.map(|p| ("ieee80211w", p.to_owned())));
+    if security.needs_password() {
+        let psk = psk.ok_or_else(|| format!("`{ssid}` needs a password"))?;
+        if key_mgmt == "SAE" && !psk.starts_with('"') {
+            return Err("WPA3 networks need the passphrase, not a 64-digit hex key.".into());
+        }
+        fields.push(("psk", psk.to_owned()));
+    }
+    Ok(fields)
 }
 
 pub fn unescape_ssid(text: &str) -> String {
@@ -151,11 +246,21 @@ pub fn saved_ssids(text: &str) -> Vec<String> {
         .collect()
 }
 
-pub fn network_id(text: &str, ssid: &str) -> Option<u32> {
-    text.lines().find_map(|line| {
+pub fn network_ids(text: &str, ssid: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t');
+            let id = fields.next()?.trim();
+            id.parse::<u32>().ok()?;
+            (unescape_ssid(fields.next()?) == ssid).then(|| id.to_owned())
+        })
+        .collect()
+}
+
+pub fn temp_disabled(text: &str, id: &str) -> bool {
+    text.lines().any(|line| {
         let mut fields = line.split('\t');
-        let id = fields.next()?.trim().parse().ok()?;
-        (unescape_ssid(fields.next()?) == ssid).then_some(id)
+        fields.next().map(str::trim) == Some(id) && fields.nth(2).is_some_and(|f| f.contains("[TEMP-DISABLED]"))
     })
 }
 
@@ -175,8 +280,8 @@ pub fn psk_arg(passphrase: &str) -> Option<String> {
     }
 }
 
-pub fn wpa_state(text: &str) -> Option<&str> {
-    text.lines().find_map(|l| l.trim().strip_prefix("wpa_state=")).map(str::trim)
+pub fn status_field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| l.trim().strip_prefix(key)?.strip_prefix('=')).map(str::trim)
 }
 
 #[cfg(test)]
@@ -224,6 +329,54 @@ mod tests {
         assert_eq!(sndstat_default("No devices installed.\n"), None);
     }
 
+    fn out(id: &str, name: &str, default: bool) -> AudioOutput {
+        AudioOutput { id: id.into(), name: name.into(), default }
+    }
+
+    #[test]
+    fn sndstat_outputs_skip_recording_only_devices_and_name_shared_ports() {
+        let text = "Installed devices:\n\
+            pcm0: <Realtek ALC257 (Analog 2.0+HP/2.0)> (play/rec) default\n\
+            pcm1: <Intel Kaby Lake (HDMI/DP 8ch)> (play)\n\
+            pcm2: <Intel Kaby Lake (HDMI/DP 8ch)> (play)\n\
+            pcm3: <USB audio> (rec)\n\
+            No devices installed from userspace.\n";
+        assert_eq!(
+            sndstat_outputs(text),
+            [
+                out("pcm0", "Realtek ALC257 (Analog 2.0+HP/2.0)", true),
+                out("pcm1", "Intel Kaby Lake (HDMI/DP 8ch) (pcm1)", false),
+                out("pcm2", "Intel Kaby Lake (HDMI/DP 8ch) (pcm2)", false),
+            ]
+        );
+        assert_eq!(sndstat_outputs("No devices installed.\n"), []);
+    }
+
+    #[test]
+    fn sndstat_outputs_verbose() {
+        let text = "Installed devices:\n\
+            pcm0: <Realtek ALC257 (Analog 2.0+HP/2.0)> at nid 20,33 and 18 on hdaa0 kld snd_hda [MPSAFE] (1p:2v/1r:1v channels duplex)\n\
+            \tsnddev flags=0x2e6<AUTOVCHAN,SOFTPCMVOL,BUSY,MPSAFE,REGISTERED,VPC>\n\
+            \tpcm0:virtual:dsp0.vp0: spd 48000, fmt 0x00200010, flags 0x00000000\n\
+            pcm1: <Logitech USB Headset> at ? kld snd_uaudio [MPSAFE] (1p:1v/1r:1v channels duplex default)\n\
+            pcm2: <USB Microphone> at ? kld snd_uaudio [MPSAFE] (0p:0v/1r:1v channels)\n\
+            Installed devices from userspace:\n\
+            dsp: <Virtual OSS> (play/rec)\n";
+        assert_eq!(
+            sndstat_outputs(text),
+            [out("pcm0", "Realtek ALC257 (Analog 2.0+HP/2.0)", false), out("pcm1", "Logitech USB Headset", true)]
+        );
+        assert_eq!(sndstat_default(text).as_deref(), Some("Logitech USB Headset (pcm1)"));
+    }
+
+    #[test]
+    fn pcm_units() {
+        assert_eq!(pcm_unit("pcm12"), Some(12));
+        assert_eq!(pcm_unit("pcm"), None);
+        assert_eq!(pcm_unit("pcm+1"), None);
+        assert_eq!(pcm_unit("dsp0"), None);
+    }
+
     #[test]
     fn backlight_output() {
         assert_eq!(backlight("brightness: 75\n"), Some(0.75));
@@ -243,18 +396,104 @@ mod tests {
         assert_eq!(
             nets,
             vec![
-                WifiNetwork { ssid: "mojave-lab".into(), signal: 100, secured: true, connected: false, saved: false },
-                WifiNetwork { ssid: "guest".into(), signal: 58, secured: false, connected: true, saved: false },
+                WifiNetwork {
+                    ssid: "mojave-lab".into(),
+                    signal: 100,
+                    security: WifiSecurity::Psk,
+                    connected: false,
+                    saved: false
+                },
+                WifiNetwork {
+                    ssid: "guest".into(),
+                    signal: 58,
+                    security: WifiSecurity::Open,
+                    connected: true,
+                    saved: false
+                },
             ]
         );
     }
 
     #[test]
+    fn wpa_security_from_scan_flags() {
+        let text = "bssid / frequency / signal level / flags / ssid\n\
+            a0:00:00:00:00:01\t2437\t-50\t[WPA2-PSK-CCMP][ESS]\thome\n\
+            a0:00:00:00:00:02\t2412\t-52\t[WPA-PSK-TKIP][WPA2-PSK-CCMP+TKIP][WPS][ESS]\tolder\n\
+            a0:00:00:00:00:03\t5180\t-54\t[WPA2-PSK+SAE-CCMP][ESS]\tmixed\n\
+            a0:00:00:00:00:04\t5200\t-56\t[WPA2-SAE-CCMP][ESS]\twpa3\n\
+            a0:00:00:00:00:05\t5745\t-58\t[WPA2-PSK+SAE+FT/PSK+FT/SAE-CCMP][ESS]\tmesh-ft\n\
+            a0:00:00:00:00:06\t5260\t-60\t[WPA2-SAE-EXT-KEY-GCMP-256][ESS]\twifi7\n\
+            a0:00:00:00:00:07\t2462\t-62\t[WPA2-EAP-CCMP][ESS]\teduroam\n\
+            a0:00:00:00:00:08\t5500\t-64\t[WPA2-EAP-SUITE-B-192-GCMP-256][ESS]\tcorp\n\
+            a0:00:00:00:00:09\t2437\t-66\t[WPA2-OWE-CCMP][ESS]\tcafe-secure\n\
+            a0:00:00:00:00:0a\t2437\t-68\t[ESS][OWE-TRANS]\tcafe\n\
+            a0:00:00:00:00:0b\t2412\t-70\t[WEP][ESS]\tattic\n\
+            a0:00:00:00:00:0c\t2412\t-72\t[WPA2-PSK-SHA256-CCMP][ESS]\tpmf\n\
+            a0:00:00:00:00:0d\t2412\t-74\t[ESS]\tlibrary\n";
+        let got: Vec<(String, WifiSecurity)> =
+            scan_results(text, None).into_iter().map(|n| (n.ssid, n.security)).collect();
+        use WifiSecurity::*;
+        let want = [
+            ("home", Psk),
+            ("older", Psk),
+            ("mixed", PskSae),
+            ("wpa3", Sae),
+            ("mesh-ft", PskSae),
+            ("wifi7", Sae),
+            ("eduroam", Enterprise),
+            ("corp", Enterprise),
+            ("cafe-secure", Owe),
+            ("cafe", Open),
+            ("attic", Wep),
+            ("pmf", Psk),
+            ("library", Open),
+        ];
+        assert_eq!(got, want.map(|(s, k)| (s.to_owned(), k)));
+        assert_eq!(wifi_security("[WPA2-EAP+PSK-CCMP][ESS]"), Psk);
+    }
+
+    #[test]
+    fn wpa_network_fields_per_security() {
+        use WifiSecurity::*;
+        let bsd = "NONE IEEE8021X WPA-EAP WPA-PSK\n";
+        let full = "NONE IEEE8021X WPA-EAP WPA-PSK WPA-EAP-SUITE-B-192 OWE DPP SAE\n";
+        let psk = Some("\"hunter22\"");
+        let fields = |sec, psk, caps| {
+            network_fields("lab", sec, psk, caps)
+                .map(|f| f.into_iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>())
+        };
+        assert_eq!(fields(Open, None, bsd).unwrap(), ["ssid=6c6162", "key_mgmt=NONE"]);
+        assert_eq!(fields(Open, psk, bsd).unwrap(), ["ssid=6c6162", "key_mgmt=NONE"]);
+        assert_eq!(fields(Psk, psk, bsd).unwrap(), ["ssid=6c6162", "key_mgmt=WPA-PSK", "psk=\"hunter22\""]);
+        assert_eq!(fields(PskSae, psk, bsd).unwrap(), ["ssid=6c6162", "key_mgmt=WPA-PSK", "psk=\"hunter22\""]);
+        assert_eq!(
+            fields(PskSae, psk, full).unwrap(),
+            ["ssid=6c6162", "key_mgmt=WPA-PSK SAE", "ieee80211w=1", "psk=\"hunter22\""]
+        );
+        assert_eq!(
+            fields(Sae, psk, full).unwrap(),
+            ["ssid=6c6162", "key_mgmt=SAE", "ieee80211w=2", "psk=\"hunter22\""]
+        );
+        assert_eq!(fields(Owe, None, full).unwrap(), ["ssid=6c6162", "key_mgmt=OWE", "ieee80211w=2"]);
+        assert!(fields(Sae, psk, bsd).unwrap_err().contains("only allows WPA3"));
+        let hex = "a".repeat(64);
+        assert!(fields(Sae, Some(&hex), full).unwrap_err().contains("passphrase"));
+        assert!(fields(Owe, None, bsd).unwrap_err().contains("Enhanced Open"));
+        assert!(fields(Wep, psk, full).unwrap_err().contains("WEP"));
+        assert!(fields(Enterprise, psk, full).unwrap_err().contains("Enterprise"));
+        assert!(fields(Psk, None, full).unwrap_err().contains("needs a password"));
+    }
+
+    #[test]
     fn wpa_list_networks_and_signal() {
-        let text = "network id / ssid / bssid / flags\n0\thome\tany\t[CURRENT]\n1\tcafe annex\tany\t[DISABLED]\n";
-        assert_eq!(network_id(text, "cafe annex"), Some(1));
-        assert_eq!(network_id(text, "home"), Some(0));
-        assert_eq!(network_id(text, "nope"), None);
+        let text = "network id / ssid / bssid / flags\n0\thome\tany\t[CURRENT]\n1\tcafe annex\tany\t[DISABLED]\n\
+            2\thome\tany\t[TEMP-DISABLED]\n";
+        assert_eq!(network_ids(text, "cafe annex"), ["1"]);
+        assert_eq!(network_ids(text, "home"), ["0", "2"]);
+        assert!(network_ids(text, "nope").is_empty());
+        assert!(temp_disabled(text, "2"));
+        assert!(!temp_disabled(text, "1"));
+        assert!(!temp_disabled(text, "0"));
         assert_eq!(signal_poll("RSSI=-56\nLINKSPEED=144\nNOISE=9999\nFREQUENCY=2437\n"), Some(88));
         assert_eq!(signal_poll("FAIL\n"), None);
     }
@@ -263,7 +502,7 @@ mod tests {
     fn wpa_saved_and_escaped_ssids() {
         let text = "network id / ssid / bssid / flags\n0\thome\tany\t[CURRENT]\n1\tcaf\\xc3\\xa9 \\\"x\\\"\tany\t\n";
         assert_eq!(saved_ssids(text), vec!["home".to_owned(), "café \"x\"".to_owned()]);
-        assert_eq!(network_id(text, "café \"x\""), Some(1));
+        assert_eq!(network_ids(text, "café \"x\""), ["1"]);
         assert_eq!(unescape_ssid("a\\\\b\\x4"), "a\\b\\x4");
         let scan = "00:11:22:33:44:55\t2437\t-56\t[ESS]\tcaf\\xc3\\xa9\n";
         assert_eq!(scan_results(scan, Some("café"))[0].ssid, "café");
@@ -279,8 +518,10 @@ mod tests {
         assert_eq!(psk_arg(&"g".repeat(64)), None);
         assert_eq!(psk_arg(&"x".repeat(63)).map(|p| p.len()), Some(65));
         assert_eq!(psk_arg("pässword1"), None);
-        assert_eq!(wpa_state("bssid=aa\nwpa_state=COMPLETED\nip_address=1.2.3.4\n"), Some("COMPLETED"));
-        assert_eq!(wpa_state("wpa_state=SCANNING\n"), Some("SCANNING"));
-        assert_eq!(wpa_state("FAIL\n"), None);
+        let status = "bssid=aa\nid=3\nssid=lab\nwpa_state=COMPLETED\nip_address=1.2.3.4\n";
+        assert_eq!(status_field(status, "wpa_state"), Some("COMPLETED"));
+        assert_eq!(status_field(status, "id"), Some("3"));
+        assert_eq!(status_field("wpa_state=SCANNING\n", "wpa_state"), Some("SCANNING"));
+        assert_eq!(status_field("FAIL\n", "wpa_state"), None);
     }
 }

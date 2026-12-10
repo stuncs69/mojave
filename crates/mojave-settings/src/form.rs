@@ -107,22 +107,23 @@ pub fn switch(
     ctx: &Ctx,
     get: impl Fn(&Config) -> bool + 'static,
     set: impl Fn(&mut Config, bool) + 'static,
-) -> gtk::Switch {
-    let s = gtk::Switch::builder().valign(gtk::Align::Center).active(get(&ctx.config.get())).build();
+) -> widgets::Switch {
+    let w = widgets::Switch::new();
+    w.set_active(get(&ctx.config.get()));
     let guard = Rc::new(Cell::new(false));
     let (c, g) = (ctx.clone(), guard.clone());
-    s.connect_active_notify(move |s| {
+    w.switch.connect_active_notify(move |s| {
         if !g.get() {
             let v = s.is_active();
             c.config.update(|cfg| set(cfg, v));
         }
     });
-    on_config(ctx, &s, move |s, cfg| {
+    on_config(ctx, &w.switch, move |s, cfg| {
         guard.set(true);
         s.set_active(get(cfg));
         guard.set(false);
     });
-    s
+    w
 }
 
 pub fn text(
@@ -175,7 +176,7 @@ pub fn row(title: &str, control: &impl IsA<gtk::Widget>, caption: &str) -> gtk::
 
     line.set_vexpand(true);
     b.set_vexpand(false);
-    let l = widgets::label(title, &[]);
+    let l = widgets::label(title, &["mj-row-title"]);
     l.set_hexpand(true);
     l.set_ellipsize(gtk::pango::EllipsizeMode::End);
     line.append(&l);

@@ -1,0 +1,89 @@
+#!/bin/sh
+set -u
+
+QUICK=10
+MAX_QUICK=5
+MAX_DELAY=16
+
+if [ $# -lt 1 ]; then
+    echo "usage: mojave-supervise PROGRAM [ARG...]" >&2
+    exit 2
+fi
+name=${1##*/}
+
+log() {
+    echo "$(date '+%F %T') mojave-supervise: $name: $*" >&2
+}
+
+if [ "${MOJAVE_SUPERVISE_LOCKED:-}" != "$name" ]; then
+    case ${XDG_RUNTIME_DIR:-} in
+        /*) dir=$XDG_RUNTIME_DIR/mojave ;;
+        *) dir=${TMPDIR:-/tmp}; dir=${dir%/}/mojave-${USER:-user} ;;
+    esac
+    mkdir -p -m 0700 "$dir" 2>/dev/null
+    if [ ! -d "$dir" ] || [ ! -O "$dir" ] || [ -L "$dir" ]; then
+        log "$dir is missing or not owned by $(id -un); not starting"
+        exit 1
+    fi
+    MOJAVE_SUPERVISE_LOCKED=$name exec lockf -k -s -t 0 "$dir/supervise-$name.lock" "$0" "$@"
+fi
+unset MOJAVE_SUPERVISE_LOCKED
+
+child=
+stop() {
+    [ -n "$child" ] && kill "$child" 2>/dev/null
+    exit 0
+}
+trap stop HUP INT TERM
+
+session_alive() {
+    bspc query -M >/dev/null 2>&1 || { sleep 1; bspc query -M >/dev/null 2>&1; }
+}
+
+running=$(pgrep -x -U "$(id -u)" "$name" | head -n 1)
+if [ -n "$running" ]; then
+    log "watching the running instance (pid $running)"
+    pwait "$running"
+    session_alive || exit 0
+    log "pid $running exited; starting a supervised one"
+fi
+
+quick=0
+delay=1
+while :; do
+    started=$(date +%s)
+    "$@" &
+    child=$!
+    wait "$child"
+    status=$?
+    child=
+    ran=$(($(date +%s) - started))
+
+    if [ "$status" -eq 0 ]; then
+        log "exited normally after ${ran}s; not restarting"
+        exit 0
+    fi
+    session_alive || exit 0
+    if [ "$status" -gt 128 ]; then
+        how="was killed by signal $((status - 128))"
+    else
+        how="exited with status $status"
+    fi
+    if [ "$ran" -lt "$QUICK" ]; then
+        quick=$((quick + 1))
+    else
+        quick=0
+        delay=1
+    fi
+    if [ "$quick" -ge "$MAX_QUICK" ]; then
+        log "$how after ${ran}s; $quick crashes in a row within ${QUICK}s, giving up. Run 'bspc wm -r' to start it again."
+        mojavectl notify --app mojave --urgency critical "$name keeps crashing" \
+            "Mojave stopped restarting it. Details are in ~/.local/state/mojave/session.log. Run 'bspc wm -r' to start it again." \
+            >/dev/null 2>&1
+        exit 1
+    fi
+    log "$how after ${ran}s; restarting in ${delay}s"
+    sleep "$delay"
+    delay=$((delay * 2))
+    [ "$delay" -gt "$MAX_DELAY" ] && delay=$MAX_DELAY
+done

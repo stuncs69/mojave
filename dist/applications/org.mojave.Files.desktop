@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+GenericName=File Manager
+Comment=Browse files and folders
+Exec=mojave-files %f
+Icon=system-file-manager
+Terminal=false
+NoDisplay=true
+Categories=System;FileTools;FileManager;
+MimeType=inode/directory;

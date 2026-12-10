@@ -1,0 +1,8 @@
+#!/bin/sh
+out=$(/etc/autofs/special_media "$@") || exit
+if [ $# -gt 0 ]; then
+	out=$(printf '%s\n' "$out" | sed -e 's/^-fstype=msdosfs,/-fstype=msdosfs,-g=operator,-m=664,-M=775,/' \
+	    -e 's/^\(-mountprog=[^	]*fstype=exfat,\)/\1gid=5,umask=0002,/')
+fi
+[ -n "$out" ] && printf '%s\n' "$out"
+exit 0

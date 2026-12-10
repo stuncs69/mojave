@@ -5,11 +5,15 @@ pub mod notify;
 pub mod paths;
 pub mod phase;
 pub mod rng;
+pub mod style;
 pub mod system;
 pub mod tiling;
 pub mod time;
 pub mod tray;
+#[cfg(unix)]
+pub mod unlock;
 
 pub use config::Config;
 pub use phase::{AppearanceMode, Phase, PhaseState};
+pub use style::UiStyle;
 pub use time::LocalTime;

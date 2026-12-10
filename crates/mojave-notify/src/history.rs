@@ -6,13 +6,13 @@ use gtk::prelude::*;
 use mojave_core::ipc::Event;
 use mojave_core::time::LocalTime;
 use mojave_platform::clock::{from_unix, unix_now};
-use mojave_ui::widgets::{caption, empty_state, hbox, label, section, spacer, toolbar, vbox};
+use mojave_ui::widgets::{button, caption, empty_state, hbox, label, section, spacer, toolbar, vbox};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use crate::{Ages, card};
 
 pub fn history(ctx: &Ctx) -> gtk::Widget {
-    crate::install_css();
+    crate::install_css(ctx);
     let root = vbox(0);
     root.add_css_class("mj-notify-history");
     root.set_width_request(360);
@@ -35,7 +35,9 @@ pub fn history(ctx: &Ctx) -> gtk::Widget {
         .build();
     dnd.update_property(&[gtk::accessible::Property::Label("Do not disturb")]);
     bar.append(&dnd);
-    let clear = gtk::Button::builder().label("Clear all").css_classes(["flat"]).valign(gtk::Align::Center).build();
+    let clear = button(None, "Clear all");
+    clear.add_css_class("flat");
+    clear.set_valign(gtk::Align::Center);
     bar.append(&clear);
     root.append(&bar);
 
