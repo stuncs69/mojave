@@ -7,6 +7,7 @@ use gtk::prelude::*;
 use mojave_core::config::Action;
 use mojave_core::ipc::Request;
 use mojave_core::paths;
+use mojave_core::window::{self as roles, WindowRole};
 use mojave_platform::Platform;
 
 use crate::ctx::{Clock, ConfigHandle, Ctx, Host};
@@ -14,6 +15,7 @@ use crate::theme::ThemeController;
 use crate::{appearance, daemon};
 
 pub struct AppSpec {
+    pub name: &'static str,
     pub id: &'static str,
     pub title: &'static str,
     pub width: i32,
@@ -80,11 +82,13 @@ pub fn context(platform: Platform, preview: bool) -> Ctx {
 }
 
 pub fn run(spec: AppSpec, build: impl Fn(&Ctx) -> gtk::Widget + 'static) -> glib::ExitCode {
+    crate::window::init(spec.name);
+    let role = roles::component(spec.name).map_or(WindowRole::App, |c| c.role);
     let app = gtk::Application::builder().application_id(spec.id).build();
     let build = Rc::new(build);
     app.connect_activate(move |app| {
         if let Some(w) = app.active_window() {
-            w.present();
+            crate::window::show(&w, role);
             return;
         }
         let ctx = context(Platform::native(), false);
@@ -98,7 +102,8 @@ pub fn run(spec: AppSpec, build: impl Fn(&Ctx) -> gtk::Widget + 'static) -> glib
             .css_classes(["mojave"])
             .child(&build(&ctx))
             .build();
-        window.present();
+        crate::window::assign(&window, role, &ctx);
+        crate::window::show(&window, role);
     });
 
     app.run_with_args::<&str>(&[])

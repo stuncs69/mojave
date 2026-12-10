@@ -1,13 +1,18 @@
-use std::ffi::{CStr, c_int, c_long, c_uint, c_ulong, c_void};
+use std::ffi::{CStr, c_char, c_int, c_long, c_uint, c_ulong, c_void};
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use gtk::gdk;
 use gtk::glib::translate::{ToGlibPtr, from_glib_none};
 use gtk::prelude::*;
+use mojave_core::system::Geometry;
+use mojave_core::window::WindowRole;
 
 type Window = c_ulong;
+type Atom = c_ulong;
 type Display = c_void;
 type GdkDisplay = *mut gdk::ffi::GdkDisplay;
+type GdkSurface = *mut gdk::ffi::GdkSurface;
 
 const CW_OVERRIDE_REDIRECT: c_ulong = 1 << 9;
 const GRAB_MODE_ASYNC: c_int = 1;
@@ -15,6 +20,9 @@ const GRAB_SUCCESS: c_int = 0;
 const CURRENT_TIME: c_ulong = 0;
 const REVERT_TO_PARENT: c_int = 2;
 const POINTER_EVENTS: c_uint = 0b111_1100;
+const PROP_MODE_REPLACE: c_int = 0;
+const XA_ATOM: Atom = 4;
+const XA_CARDINAL: Atom = 6;
 
 #[repr(C)]
 struct SetWindowAttributes {
@@ -38,10 +46,16 @@ struct SetWindowAttributes {
 struct Xlib {
     primary: unsafe extern "C" fn(GdkDisplay) -> *mut gdk::ffi::GdkMonitor,
     xdisplay: unsafe extern "C" fn(GdkDisplay) -> *mut Display,
-    xid: unsafe extern "C" fn(*mut gdk::ffi::GdkSurface) -> Window,
+    xid: unsafe extern "C" fn(GdkSurface) -> Window,
+    atom: unsafe extern "C" fn(GdkDisplay, *const c_char) -> Atom,
+    skip_taskbar: unsafe extern "C" fn(GdkSurface, c_int),
+    skip_pager: unsafe extern "C" fn(GdkSurface, c_int),
     trap_push: unsafe extern "C" fn(GdkDisplay),
     trap_pop: unsafe extern "C" fn(GdkDisplay),
+    change_property: unsafe extern "C" fn(*mut Display, Window, Atom, Atom, c_int, c_int, *const u8, c_int) -> c_int,
+    delete_property: unsafe extern "C" fn(*mut Display, Window, Atom) -> c_int,
     change_attributes: unsafe extern "C" fn(*mut Display, Window, c_ulong, *mut SetWindowAttributes) -> c_int,
+    move_window: unsafe extern "C" fn(*mut Display, Window, c_int, c_int) -> c_int,
     move_resize: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, c_uint, c_uint) -> c_int,
     raise: unsafe extern "C" fn(*mut Display, Window) -> c_int,
     grab_keyboard: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, c_int, c_ulong) -> c_int,
@@ -67,9 +81,15 @@ static XLIB: LazyLock<Option<Xlib>> = LazyLock::new(|| unsafe {
         primary: symbol(c"gdk_x11_display_get_primary_monitor")?,
         xdisplay: symbol(c"gdk_x11_display_get_xdisplay")?,
         xid: symbol(c"gdk_x11_surface_get_xid")?,
+        atom: symbol(c"gdk_x11_get_xatom_by_name_for_display")?,
+        skip_taskbar: symbol(c"gdk_x11_surface_set_skip_taskbar_hint")?,
+        skip_pager: symbol(c"gdk_x11_surface_set_skip_pager_hint")?,
         trap_push: symbol(c"gdk_x11_display_error_trap_push")?,
         trap_pop: symbol(c"gdk_x11_display_error_trap_pop_ignored")?,
+        change_property: symbol(c"XChangeProperty")?,
+        delete_property: symbol(c"XDeleteProperty")?,
         change_attributes: symbol(c"XChangeWindowAttributes")?,
+        move_window: symbol(c"XMoveWindow")?,
         move_resize: symbol(c"XMoveResizeWindow")?,
         raise: symbol(c"XRaiseWindow")?,
         grab_keyboard: symbol(c"XGrabKeyboard")?,
@@ -83,16 +103,12 @@ static XLIB: LazyLock<Option<Xlib>> = LazyLock::new(|| unsafe {
     })
 });
 
-fn xlib() -> Option<&'static Xlib> {
-    XLIB.as_ref()
-}
-
 pub fn is_x11(display: &gdk::Display) -> bool {
     display.type_().name().contains("X11")
 }
 
 fn x11(display: &gdk::Display) -> Option<&'static Xlib> {
-    if is_x11(display) { xlib() } else { None }
+    if is_x11(display) { XLIB.as_ref() } else { None }
 }
 
 pub fn primary_monitor(display: &gdk::Display) -> Option<gdk::Monitor> {
@@ -102,54 +118,156 @@ pub fn primary_monitor(display: &gdk::Display) -> Option<gdk::Monitor> {
     if ptr.is_null() { first() } else { Some(unsafe { from_glib_none(ptr) }) }
 }
 
+pub fn device_geometry(monitor: &gdk::Monitor) -> Geometry {
+    let (r, s) = (monitor.geometry(), monitor.scale_factor().max(1));
+    Geometry {
+        x: r.x() * s,
+        y: r.y() * s,
+        width: (r.width() * s).max(1) as u32,
+        height: (r.height() * s).max(1) as u32,
+    }
+}
+
+pub fn on_monitors_changed(display: &gdk::Display, f: impl Fn() + 'static) {
+    let pending = Rc::new(std::cell::Cell::new(false));
+    let f = Rc::new(f);
+    let f: Rc<dyn Fn()> = Rc::new(move || {
+        if pending.replace(true) {
+            return;
+        }
+        let (pending, f) = (pending.clone(), f.clone());
+        gtk::glib::idle_add_local_once(move || {
+            pending.set(false);
+            f();
+        });
+    });
+    let watch = {
+        let f = f.clone();
+        move |m: &gdk::Monitor| {
+            let g = f.clone();
+            m.connect_geometry_notify(move |_| g());
+            let g = f.clone();
+            m.connect_scale_factor_notify(move |_| g());
+        }
+    };
+    let monitors = display.monitors();
+    for m in monitors.iter::<gdk::Monitor>().flatten() {
+        watch(&m);
+    }
+    monitors.connect_items_changed(move |list, position, _, added| {
+        for i in position..position + added {
+            if let Some(m) = list.item(i).and_downcast::<gdk::Monitor>() {
+                watch(&m);
+            }
+        }
+        f();
+    });
+}
+
 fn trapped<T>(x: &Xlib, display: &gdk::Display, f: impl FnOnce(*mut Display) -> T) -> T {
     let gdk: GdkDisplay = display.to_glib_none().0;
     unsafe { (x.trap_push)(gdk) };
-    let out = f(unsafe { (x.xdisplay)(gdk) });
-    unsafe { (x.trap_pop)(gdk) };
+    let xd = unsafe { (x.xdisplay)(gdk) };
+    let out = f(xd);
+    unsafe {
+        (x.flush)(xd);
+        (x.trap_pop)(gdk);
+    }
     out
 }
 
-fn xid(x: &Xlib, window: &gtk::Window) -> Option<Window> {
+fn surface_xid(x: &Xlib, window: &gtk::Window) -> Option<(gdk::Surface, Window)> {
     let surface = window.surface()?;
-    Some(unsafe { (x.xid)(surface.to_glib_none().0) })
+    let id = unsafe { (x.xid)(surface.to_glib_none().0) };
+    (id != 0).then_some((surface, id))
 }
 
-fn place(x: &Xlib, xdisplay: *mut Display, xid: Window, rect: &gdk::Rectangle, scale: i32) {
-    let size = |v: i32| (v * scale).max(1) as c_uint;
-    unsafe {
-        (x.move_resize)(xdisplay, xid, rect.x() * scale, rect.y() * scale, size(rect.width()), size(rect.height()))
-    };
+fn with_window<T>(window: &gtk::Window, f: impl FnOnce(&Xlib, *mut Display, Window, &gdk::Surface) -> T) -> Option<T> {
+    let display = WidgetExt::display(window);
+    let x = x11(&display)?;
+    let (surface, id) = surface_xid(x, window)?;
+    Some(trapped(x, &display, |xd| f(x, xd, id, &surface)))
+}
+
+pub fn set_role(window: &gtk::Window, role: WindowRole) {
+    with_window(window, |x, xd, id, surface| {
+        let gdk: GdkDisplay = surface.display().to_glib_none().0;
+        if let Some(name) = role.window_type() {
+            let name = std::ffi::CString::new(name).expect("atom names have no NUL");
+            let (property, value) =
+                unsafe { ((x.atom)(gdk, c"_NET_WM_WINDOW_TYPE".as_ptr()), (x.atom)(gdk, name.as_ptr()) as c_long) };
+            unsafe {
+                (x.change_property)(xd, id, property, XA_ATOM, 32, PROP_MODE_REPLACE, (&raw const value).cast(), 1)
+            };
+        }
+        if !role.listed() {
+            let s: GdkSurface = surface.to_glib_none().0;
+            unsafe {
+                (x.skip_taskbar)(s, 1);
+                (x.skip_pager)(s, 1);
+            }
+        }
+    });
+}
+
+pub fn set_strut(window: &gtk::Window, strut: Option<[u32; 12]>) {
+    with_window(window, |x, xd, id, surface| {
+        let gdk: GdkDisplay = surface.display().to_glib_none().0;
+        let (partial, plain) =
+            unsafe { ((x.atom)(gdk, c"_NET_WM_STRUT_PARTIAL".as_ptr()), (x.atom)(gdk, c"_NET_WM_STRUT".as_ptr())) };
+        match strut {
+            Some(values) => {
+                let longs = values.map(c_long::from);
+                unsafe {
+                    (x.change_property)(xd, id, partial, XA_CARDINAL, 32, PROP_MODE_REPLACE, longs.as_ptr().cast(), 12);
+                    (x.change_property)(xd, id, plain, XA_CARDINAL, 32, PROP_MODE_REPLACE, longs.as_ptr().cast(), 4);
+                }
+            }
+            None => unsafe {
+                (x.delete_property)(xd, id, partial);
+                (x.delete_property)(xd, id, plain);
+            },
+        }
+    });
+}
+
+pub fn move_resize(window: &gtk::Window, rect: Geometry) {
+    with_window(window, |x, xd, id, _| unsafe {
+        (x.move_resize)(xd, id, rect.x, rect.y, rect.width.max(1), rect.height.max(1));
+    });
+}
+
+pub fn move_to(window: &gtk::Window, (left, top): (i32, i32)) {
+    with_window(window, |x, xd, id, _| unsafe {
+        (x.move_window)(xd, id, left, top);
+    });
 }
 
 pub fn unmanage(window: &gtk::Window, monitor: &gdk::Monitor) -> bool {
     let display = WidgetExt::display(window);
-    let Some(x) = x11(&display) else { return false };
+    if x11(&display).is_none() {
+        return false;
+    }
     let rect = monitor.geometry();
     window.set_default_size(rect.width(), rect.height());
     window.fullscreen_on_monitor(monitor);
     WidgetExt::realize(window);
-    let Some(id) = xid(x, window) else { return false };
-    let scale = window.surface().map_or(1, |s| s.scale_factor());
-    trapped(x, &display, |xd| {
+    let geometry = device_geometry(monitor);
+    with_window(window, |x, xd, id, _| {
         let mut attrs: SetWindowAttributes = unsafe { std::mem::zeroed() };
         attrs.override_redirect = 1;
-        unsafe { (x.change_attributes)(xd, id, CW_OVERRIDE_REDIRECT, &mut attrs) };
-        place(x, xd, id, &rect, scale);
-    });
-    true
+        unsafe {
+            (x.change_attributes)(xd, id, CW_OVERRIDE_REDIRECT, &mut attrs);
+            (x.move_resize)(xd, id, geometry.x, geometry.y, geometry.width, geometry.height);
+        }
+    })
+    .is_some()
 }
 
 pub fn reposition(window: &gtk::Window, monitor: &gdk::Monitor) {
     let rect = monitor.geometry();
-    let display = WidgetExt::display(window);
-    let Some(x) = x11(&display) else { return };
-    let Some(id) = xid(x, window) else { return };
-    let scale = window.surface().map_or(1, |s| s.scale_factor());
-    trapped(x, &display, |xd| {
-        place(x, xd, id, &rect, scale);
-        unsafe { (x.flush)(xd) };
-    });
+    window.set_default_size(rect.width(), rect.height());
+    move_resize(window, device_geometry(monitor));
 }
 
 pub struct Seal {
@@ -163,11 +281,11 @@ impl Seal {
     pub fn new(main: &gtk::Window) -> Option<Seal> {
         let display = WidgetExt::display(main);
         let x = x11(&display)?;
-        Some(Seal { x, main: xid(x, main)?, display, covers: Vec::new() })
+        Some(Seal { x, main: surface_xid(x, main)?.1, display, covers: Vec::new() })
     }
 
     pub fn set_covers(&mut self, covers: &[gtk::Window]) {
-        self.covers = covers.iter().filter_map(|w| xid(self.x, w)).collect();
+        self.covers = covers.iter().filter_map(|w| surface_xid(self.x, w).map(|(_, id)| id)).collect();
     }
 
     fn ours(&self, w: Window) -> bool {
@@ -216,7 +334,6 @@ impl Seal {
             if focus != self.main {
                 (x.set_focus)(xd, self.main, REVERT_TO_PARENT, CURRENT_TIME);
             }
-            (x.flush)(xd);
             keyboard == GRAB_SUCCESS && pointer == GRAB_SUCCESS
         })
     }

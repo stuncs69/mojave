@@ -16,6 +16,7 @@ mod screensaver;
 mod server;
 mod tasks;
 mod tray;
+mod wallpaper;
 
 use std::io;
 use std::path::PathBuf;

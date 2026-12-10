@@ -12,6 +12,7 @@ pub mod time;
 pub mod tray;
 #[cfg(unix)]
 pub mod unlock;
+pub mod window;
 
 pub use config::Config;
 pub use phase::{AppearanceMode, Phase, PhaseState};

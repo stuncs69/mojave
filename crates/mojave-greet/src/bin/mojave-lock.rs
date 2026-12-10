@@ -9,12 +9,12 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use mojave_core::ipc::{Request, Response};
 use mojave_core::unlock::SOCKET_ENV;
+use mojave_greet::LOCK_APP_ID;
 use mojave_greet::lock::{self, LockScreen, MockVerifier, SocketVerifier, Verifier};
 use mojave_greet::users::{self, User};
-use mojave_greet::{LOCK_APP_ID, x11};
 use mojave_platform::Platform;
 use mojave_platform::screenlock::{self, ALREADY_LOCKED, Hold, READY};
-use mojave_ui::{Ctx, daemon, standalone};
+use mojave_ui::{Ctx, daemon, standalone, x11};
 
 const USAGE: &str = "usage: mojave-lock [--demo]
 
@@ -115,6 +115,7 @@ fn count_notifications(screen: Rc<LockScreen>) {
 }
 
 fn main() -> ExitCode {
+    mojave_ui::window::init("mojave-lock");
     let mut demo = false;
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -208,7 +209,7 @@ fn main() -> ExitCode {
         }
         window.present();
         let s = Rc::downgrade(&screens);
-        WidgetExt::display(&window).monitors().connect_items_changed(move |_, _, _, _| {
+        x11::on_monitors_changed(&WidgetExt::display(&window), move || {
             if let Some(s) = s.upgrade() {
                 s.arrange();
             }

@@ -145,13 +145,41 @@ fn land_colour(sky: &Sky, i: usize, layer: &Layer, depth: f32) -> Rgb {
 pub fn write_png(look: &Appearance, width: u32, height: u32, path: &std::path::Path) -> std::io::Result<()> {
     let mut buf = Vec::new();
     render(look, width, height, &mut buf);
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let mut enc = png::Encoder::new(file, width.max(1), height.max(1));
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().map_err(std::io::Error::other)?;
-    writer.write_image_data(&buf).map_err(std::io::Error::other)?;
-    Ok(())
+    save_png(&buf, width.max(1), height.max(1), path)
+}
+
+#[cfg(feature = "png")]
+pub fn save_png(rgba: &[u8], width: u32, height: u32, path: &std::path::Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+
+    let name = path.file_name().ok_or_else(|| std::io::Error::other("wallpaper path has no file name"))?;
+    let tmp = path.with_file_name(format!(
+        ".{}.{}-{}.tmp",
+        name.to_string_lossy(),
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let write = || -> std::io::Result<()> {
+        let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut enc = png::Encoder::new(&mut out, width, height);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::Fast);
+        let mut writer = enc.write_header().map_err(std::io::Error::other)?;
+        writer.write_image_data(rgba).map_err(std::io::Error::other)?;
+        writer.finish().map_err(std::io::Error::other)?;
+        out.flush()?;
+        out.into_inner().map_err(std::io::IntoInnerError::into_error)?.sync_all()?;
+        std::fs::rename(&tmp, path)
+    };
+    let result = write();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -180,5 +208,31 @@ mod tests {
         render(&Appearance::fixed(Phase::Night, Sun { elevation: -0.9, progress: 1.5 }), 80, 50, &mut night);
         let lum = |p: [u8; 3]| u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]);
         assert!(lum(px(&day, 80, 5, 2)) > lum(px(&night, 80, 5, 2)) + 200);
+    }
+
+    #[cfg(feature = "png")]
+    #[test]
+    fn png_is_complete_and_replaces_the_old_file_atomically() {
+        let dir = std::env::temp_dir().join(format!("mojave-wp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("wallpaper.png");
+        std::fs::write(&path, b"stale").unwrap();
+        let look = Appearance::fixed(Phase::Dusk, Sun { elevation: 0.1, progress: 0.9 });
+        write_png(&look, 37, 23, &path).unwrap();
+
+        let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&path).unwrap()));
+        let mut reader = decoder.read_info().unwrap();
+        let mut buf = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buf).unwrap();
+        assert_eq!((info.width, info.height, info.color_type), (37, 23, png::ColorType::Rgba));
+        let mut want = Vec::new();
+        render(&look, 37, 23, &mut want);
+        assert_eq!(&buf[..info.buffer_size()], &want[..]);
+
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["wallpaper.png"], "no temporary file left behind");
+        assert!(save_png(&want, 37, 24, &path).is_err(), "a short buffer is an error, not a truncated file");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

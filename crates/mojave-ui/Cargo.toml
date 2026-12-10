@@ -11,3 +11,4 @@ mojave-theme.workspace = true
 mojave-platform.workspace = true
 gtk.workspace = true
 async-channel.workspace = true
+libc.workspace = true

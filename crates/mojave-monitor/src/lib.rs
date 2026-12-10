@@ -14,7 +14,8 @@ use mojave_ui::theme::StyleLayers;
 use mojave_ui::widgets::{MeterRow, Sparkline, hbox, label, spacer, vbox};
 use mojave_ui::{Ctx, Icon, IconView, ThemeController, format};
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Monitor", title: "Monitor", width: 900, height: 620 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-monitor", id: "org.mojave.Monitor", title: "Monitor", width: 900, height: 620 };
 
 const HOT: f32 = 85.0;
 const LAYERS: StyleLayers = &[

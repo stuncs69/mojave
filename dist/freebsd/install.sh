@@ -10,7 +10,7 @@ usage() {
 }
 
 PACKAGES="doas dbus gtk4 bspwm sxhkd picom
-    xorg-minimal xf86-video-scfb xrandr xinput setxkbmap libXScrnSaver
+    xorg-minimal xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
     xdg-utils shared-mime-info xterm maim xclip xwallpaper slock
     fusefs-exfat fusefs-ntfs
     plex-ttf iosevka dejavu adwaita-icon-theme hicolor-icon-theme"

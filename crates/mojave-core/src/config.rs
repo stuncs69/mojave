@@ -61,6 +61,7 @@ pub struct Appearance {
     pub adaptive_wallpaper: bool,
     pub wallpaper: Option<PathBuf>,
     pub animations: bool,
+    pub renderer: Renderer,
 }
 
 impl Default for Appearance {
@@ -77,6 +78,7 @@ impl Default for Appearance {
             adaptive_wallpaper: true,
             wallpaper: None,
             animations: true,
+            renderer: Renderer::Auto,
         }
     }
 }
@@ -84,6 +86,58 @@ impl Default for Appearance {
 impl Appearance {
     pub fn location(&self) -> Option<(f64, f64)> {
         Some((self.latitude?, self.longitude?))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Renderer {
+    #[default]
+    Auto,
+    Gl,
+    Vulkan,
+    Cairo,
+}
+
+impl Renderer {
+    pub fn gsk_name(self) -> Option<&'static str> {
+        match self {
+            Renderer::Auto => None,
+            Renderer::Gl => Some("ngl"),
+            Renderer::Vulkan => Some("vulkan"),
+            Renderer::Cairo => Some("cairo"),
+        }
+    }
+
+    pub fn choose(self, env: Option<&str>, accelerated: impl FnOnce() -> bool) -> RendererChoice {
+        if let Some(name) = self.gsk_name() {
+            return RendererChoice::Configured(name);
+        }
+        if env.is_some_and(|v| !v.is_empty()) {
+            RendererChoice::Environment
+        } else if accelerated() {
+            RendererChoice::GtkDefault
+        } else {
+            RendererChoice::Software
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RendererChoice {
+    Configured(&'static str),
+    Environment,
+    GtkDefault,
+    Software,
+}
+
+impl RendererChoice {
+    pub fn gsk_renderer(self) -> Option<&'static str> {
+        match self {
+            RendererChoice::Configured(name) => Some(name),
+            RendererChoice::Software => Some("cairo"),
+            RendererChoice::Environment | RendererChoice::GtkDefault => None,
+        }
     }
 }
 
@@ -614,6 +668,28 @@ mod tests {
         assert!(c.set_key("appearance.mode", "noon").is_err());
         assert!(c.set_key("tiling.nope", "1").is_err());
         assert_eq!(c.get_key("tiling.window_gap").unwrap(), "14");
+    }
+
+    #[test]
+    fn renderer_defaults_to_auto_and_is_settable() {
+        assert_eq!(Config::from_toml("").unwrap().appearance.renderer, Renderer::Auto);
+        let mut c = Config::default();
+        c.set_key("appearance.renderer", "cairo").unwrap();
+        assert_eq!(c.appearance.renderer.gsk_name(), Some("cairo"));
+        assert!(c.set_key("appearance.renderer", "metal").is_err());
+        assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+    }
+
+    #[test]
+    fn renderer_follows_config_then_environment_then_hardware() {
+        let never = || -> bool { panic!("probed although the answer was known") };
+        assert_eq!(Renderer::Cairo.choose(Some("vulkan"), never), RendererChoice::Configured("cairo"));
+        assert_eq!(Renderer::Gl.choose(None, never), RendererChoice::Configured("ngl"));
+        assert_eq!(Renderer::Auto.choose(Some("vulkan"), never), RendererChoice::Environment);
+        assert_eq!(Renderer::Auto.choose(Some(""), || true), RendererChoice::GtkDefault);
+        assert_eq!(Renderer::Auto.choose(None, || false), RendererChoice::Software);
+        assert_eq!(RendererChoice::Software.gsk_renderer(), Some("cairo"));
+        assert_eq!(RendererChoice::GtkDefault.gsk_renderer(), None);
     }
 
     #[test]

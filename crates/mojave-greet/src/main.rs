@@ -9,12 +9,12 @@ use mojave_core::UiStyle;
 use mojave_core::greet::SOCKET_ENV;
 use mojave_greet::backend::{GreetdBackend, MockBackend};
 use mojave_greet::users::{self, User};
-use mojave_greet::x11::primary_monitor;
 use mojave_greet::{APP_ID, GreeterOptions, state};
 use mojave_platform::Platform;
 use mojave_platform::desktop_entry::{SessionEntry, scan_sessions, session_dirs};
 use mojave_ui::standalone;
 use mojave_ui::wallpaper::WallpaperView;
+use mojave_ui::x11;
 
 const NOTICE_ENV: &str = "MOJAVE_GREET_NOTICE";
 const STYLE_ENV: &str = "MOJAVE_GREET_STYLE";
@@ -27,22 +27,30 @@ fn login_style() -> Option<UiStyle> {
     }))
 }
 
-fn cover_other_monitors(app: &gtk::Application, ctx: &mojave_ui::Ctx, primary: &gdk::Monitor, main: &gtk::Window) {
+fn cover(app: &gtk::Application, ctx: &mojave_ui::Ctx, main: &gtk::Window, covers: &RefCell<Vec<gtk::Window>>) {
     let Some(display) = gdk::Display::default() else { return };
-    let monitors = display.monitors();
-    for i in 0..monitors.n_items() {
-        let Some(monitor) = monitors.item(i).and_downcast::<gdk::Monitor>() else { continue };
-        if &monitor == primary {
-            continue;
-        }
-        let window = gtk::ApplicationWindow::builder()
+    let Some(primary) = x11::primary_monitor(&display) else {
+        main.fullscreen();
+        return;
+    };
+    if main.is_realized() {
+        x11::reposition(main, &primary);
+    } else if !x11::unmanage(main, &primary) {
+        main.set_default_size(primary.geometry().width(), primary.geometry().height());
+        main.fullscreen_on_monitor(&primary);
+    }
+    for window in covers.take() {
+        window.destroy();
+    }
+    let mut next = Vec::new();
+    for monitor in display.monitors().iter::<gdk::Monitor>().flatten().filter(|m| m != &primary) {
+        let window: gtk::Window = gtk::ApplicationWindow::builder()
             .application(app)
             .decorated(false)
             .css_classes(["mojave"])
             .child(&WallpaperView::new(&ctx.theme).widget)
-            .default_width(monitor.geometry().width())
-            .default_height(monitor.geometry().height())
-            .build();
+            .build()
+            .upcast();
         let main = main.downgrade();
         window.connect_is_active_notify(move |w| {
             if w.is_active()
@@ -51,9 +59,13 @@ fn cover_other_monitors(app: &gtk::Application, ctx: &mojave_ui::Ctx, primary: &
                 main.present();
             }
         });
-        window.fullscreen_on_monitor(&monitor);
-        window.present();
+        if !x11::unmanage(&window, &monitor) {
+            window.fullscreen_on_monitor(&monitor);
+        }
+        window.set_visible(true);
+        next.push(window);
     }
+    *covers.borrow_mut() = next;
 }
 
 const USAGE: &str = "usage: mojave-greet [--demo] [--windowed]
@@ -104,6 +116,7 @@ fn options(demo: bool) -> Result<GreeterOptions, (String, u8)> {
 }
 
 fn main() -> ExitCode {
+    mojave_ui::window::init("mojave-greet");
     let (mut demo, mut windowed) = (false, false);
     for arg in std::env::args().skip(1) {
         match arg.as_str() {
@@ -148,13 +161,12 @@ fn main() -> ExitCode {
             window.set_default_size(1280, 800);
         } else {
             window.set_decorated(false);
-            match gdk::Display::default().as_ref().and_then(primary_monitor) {
-                Some(monitor) => {
-                    window.set_default_size(monitor.geometry().width(), monitor.geometry().height());
-                    cover_other_monitors(app, &ctx, &monitor, window.upcast_ref());
-                    window.fullscreen_on_monitor(&monitor);
-                }
-                None => window.fullscreen(),
+            let covers = Rc::new(RefCell::new(Vec::new()));
+            let main: gtk::Window = window.clone().upcast();
+            cover(app, &ctx, &main, &covers);
+            if let Some(display) = gdk::Display::default() {
+                let (app, ctx) = (app.clone(), ctx.clone());
+                x11::on_monitors_changed(&display, move || cover(&app, &ctx, &main, &covers));
             }
         }
         let a = app.clone();

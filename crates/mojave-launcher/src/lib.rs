@@ -21,7 +21,8 @@ use mojave_ui::{Ctx, Icon, IconView};
 
 use rank::{Candidate, Field, History, Hit, rank};
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Launcher", title: "Launcher", width: 560, height: 380 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-launcher", id: "org.mojave.Launcher", title: "Launcher", width: 560, height: 380 };
 
 const APPS_MAX_AGE: Duration = Duration::from_secs(60);
 

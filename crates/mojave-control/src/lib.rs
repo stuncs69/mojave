@@ -20,7 +20,8 @@ use mojave_ui::widgets::{
 };
 use mojave_ui::{Ctx, Icon, IconView, Status, appearance, format};
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Control", title: "Quick Settings", width: 340, height: 560 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-control", id: "org.mojave.Control", title: "Quick Settings", width: 340, height: 560 };
 
 const WRITE_INTERVAL: Duration = Duration::from_millis(80);
 const TRANSITION_MS: u32 = 140;

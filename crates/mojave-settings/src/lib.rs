@@ -18,7 +18,8 @@ use mojave_ui::theme::StyleLayers;
 use mojave_ui::widgets;
 use mojave_ui::{Ctx, Icon, IconView};
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Settings", title: "Settings", width: 880, height: 600 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-settings", id: "org.mojave.Settings", title: "Settings", width: 880, height: 600 };
 
 const CSS: &str = include_str!("style.css");
 const LAYERS: StyleLayers = &[

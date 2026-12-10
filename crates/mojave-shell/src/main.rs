@@ -87,6 +87,13 @@ fn main() -> ExitCode {
     {
         return usage_error("--live, --greeter, --speed, --at, --open and --screenshot only apply to --preview");
     }
+    let renderer = mojave_ui::window::init("mojave-shell");
+    if !preview && renderer == mojave_core::config::RendererChoice::Software {
+        eprintln!(
+            "mojave-shell: no accelerated rendering (needs DRI3 and a /dev/dri render node); \
+             Mojave uses GTK's cairo renderer. appearance.renderer overrides this."
+        );
+    }
     let code = if preview { preview::run(opts) } else { session::run() };
     if code == gtk::glib::ExitCode::SUCCESS { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

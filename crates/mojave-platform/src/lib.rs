@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use mojave_core::config::{Displays, PowerProfile, ScreenshotMode};
 use mojave_core::system::{
-    AppEntry, AudioOutput, AudioState, BatteryInfo, HostInfo, NetworkState, OutputInfo, PointerDevice, ProcessInfo,
-    SystemSample, WifiNetwork, WindowInfo, WorkspaceInfo,
+    AppEntry, AudioOutput, AudioState, BatteryInfo, Geometry, HostInfo, NetworkState, OutputInfo, PointerDevice,
+    ProcessInfo, Screen, SystemSample, WifiNetwork, WindowInfo, WorkspaceInfo,
 };
 use mojave_core::time::LocalTime;
 
@@ -106,6 +106,18 @@ pub trait Display: Send + Sync {
 
     fn set_wallpaper(&self, path: &Path) -> Result<()>;
 
+    fn screen(&self) -> Result<Screen> {
+        Err(PlatformError::Unsupported("screen geometry"))
+    }
+
+    fn set_root_image(&self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<()> {
+        Err(PlatformError::Unsupported("drawing the desktop background"))
+    }
+
+    fn watch_screen(&self, _on_change: &mut dyn FnMut()) -> Result<()> {
+        Err(PlatformError::Unsupported("screen change events"))
+    }
+
     fn screenshot(&self, _mode: ScreenshotMode, _path: &Path) -> Result<()> {
         Err(PlatformError::Unsupported("screenshots"))
     }
@@ -161,7 +173,7 @@ pub trait WindowManager: Send + Sync {
         Err(PlatformError::Unsupported("window list"))
     }
 
-    fn reserve_top(&self, _monitor: &str, _height: u32) -> Result<()> {
+    fn reserve_top(&self, _monitor: Geometry, _height: u32) -> Result<()> {
         Err(PlatformError::Unsupported("bar placement"))
     }
 
@@ -274,8 +286,8 @@ mod ifconfig;
 #[cfg(any(target_os = "freebsd", test))]
 mod freebsd_parse;
 
-#[cfg(target_os = "freebsd")]
-mod x11;
+#[cfg(unix)]
+pub mod x11;
 
 #[cfg(any(target_os = "freebsd", test))]
 #[cfg_attr(not(target_os = "freebsd"), allow(dead_code))]

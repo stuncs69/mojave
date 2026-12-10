@@ -31,9 +31,9 @@ at any time; each step checks first and prints what it changed. Options:
 It installs:
 
   - packages: doas dbus gtk4 bspwm sxhkd picom xorg-minimal
-    xf86-video-scfb xrandr xinput setxkbmap libXScrnSaver xdg-utils
-    shared-mime-info xterm maim xclip xwallpaper slock fusefs-exfat
-    fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
+    xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
+    xdg-utils shared-mime-info xterm maim xclip xwallpaper slock
+    fusefs-exfat fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
     hicolor-icon-theme
   - the Mojave binaries, mojave-session and mojave-supervise in
     /usr/local/bin, mojave-login in /usr/local/sbin, its rc.d script,
@@ -65,9 +65,10 @@ and sets up:
 Graphics drivers depend on the hardware and aren't installed: for Intel or
 AMD GPUs, 'pkg install drm-kmod' and add i915kms or amdgpu to kld_list.
 Then start the login screen with 'service mojave_login start', log in, and
-run 'mojavectl doctor' in a terminal: it checks every item above and
-prints a fix for each problem. dist/freebsd/TESTING.md is the checklist
-for a new machine.
+run 'mojavectl doctor' in a terminal: it checks every item above and the
+desktop session, and prints a fix for each problem. SKIP marks hardware
+the machine doesn't have. dist/freebsd/TESTING.md is the checklist for a
+new machine.
 
 Running
 -------
@@ -85,6 +86,7 @@ session bus. By hand:
     mojavectl generate bspwm --write
     mojavectl generate sxhkd --write
     mojavectl generate picom --write
+    mojavectl generate xterm --write
     export MOJAVE_SESSION_ID="$(date +%s).$$"
     exec dbus-launch --exit-with-session bspwm -c ~/.config/mojave/bspwmrc
 
@@ -98,6 +100,18 @@ notification; 'bspc wm -r' starts it again. bspwmrc runs again on every
 mojaved starts the XDG autostart entries (~/.config/autostart,
 /etc/xdg/autostart, /usr/local/etc/xdg/autostart) once per
 MOJAVE_SESSION_ID, so restarting mojaved doesn't start them again.
+
+The bar is an unmanaged dock; mojave-shell sets bspwm's top_padding for
+it. The launcher and control centre float; notifications are unmanaged.
+
+mojaved draws the wallpaper for each monitor onto the root window. Chosen
+JPEG pictures go to xwallpaper, which on FreeBSD can't read PNG.
+
+appearance.renderer (auto, gl, vulkan, cairo) picks the GTK renderer;
+auto uses cairo when the X server has no DRI3 or no /dev/dri render node.
+
+xterm gets the phase palette from ~/.config/mojave/app-defaults/XTerm;
+your own X resources take precedence.
 
 Interface styles
 ----------------

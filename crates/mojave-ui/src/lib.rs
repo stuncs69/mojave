@@ -9,6 +9,8 @@ pub mod standalone;
 pub mod theme;
 pub mod wallpaper;
 pub mod widgets;
+pub mod window;
+pub mod x11;
 
 pub use ctx::{Clock, ConfigHandle, Ctx, Host, Notifier};
 pub use feed::{Feed, Status};

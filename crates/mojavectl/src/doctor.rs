@@ -4,8 +4,13 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use mojave_core::config::{Renderer, RendererChoice};
 use mojave_core::ipc::{Request, Response};
+use mojave_core::system::{Geometry, Screen};
+use mojave_core::window::WindowRole;
 use mojave_core::{Config, paths};
+use mojave_platform::bspwm::{self, BspMonitor};
+use mojave_platform::x11::{self, Acceleration, ClientWindow};
 use serde::Serialize;
 
 use crate::{Ctl, Res, call, print_json};
@@ -18,11 +23,13 @@ const LIBINPUT_DRV: &str = "/usr/local/lib/xorg/modules/input/libinput_drv.so";
 const DEVD_PIPE: &str = "/var/run/devd.pipe";
 const MEDIA_MAP: &str = "/etc/autofs/special_media_mojave";
 const DEVD_AUTOFS: &str = "/etc/devd/autofs.conf";
+const DOCK: &str = "_NET_WM_WINDOW_TYPE_DOCK";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
     Pass,
+    Skip,
     Warn,
     Fail,
 }
@@ -37,6 +44,10 @@ pub struct Check {
 
 fn pass(what: impl Into<String>) -> Check {
     Check { level: Level::Pass, what: what.into(), fix: None }
+}
+
+fn skip(what: impl Into<String>) -> Check {
+    Check { level: Level::Skip, what: what.into(), fix: None }
 }
 
 fn bad(level: Level, what: impl Into<String>, fix: impl Into<String>) -> Check {
@@ -55,6 +66,7 @@ const fn tool(names: &'static [&'static str], purpose: &'static str, missing: Le
 }
 
 const INSTALL: &str = "run dist/freebsd/install.sh as root";
+const REINSTALL: &str = "install this Mojave build (dist/freebsd/install.sh), then log out and in";
 
 const TOOLS: &[Tool] = &[
     tool(&["bspwm"], "window manager", Level::Fail, "pkg install bspwm"),
@@ -76,7 +88,7 @@ const TOOLS: &[Tool] = &[
     tool(&["backlight"], "brightness", Level::Fail, "part of the FreeBSD base system (13.0 or newer)"),
     tool(&["maim", "scrot", "import"], "screenshots", Level::Warn, "pkg install maim"),
     tool(&["xclip"], "screenshots to the clipboard", Level::Warn, "pkg install xclip"),
-    tool(&["xwallpaper", "feh"], "wallpaper", Level::Warn, "pkg install xwallpaper"),
+    tool(&["xwallpaper"], "JPEG wallpapers (mojaved draws PNGs itself)", Level::Warn, "pkg install xwallpaper"),
 ];
 
 fn tools(find: impl Fn(&str) -> Option<PathBuf>) -> Vec<Check> {
@@ -87,6 +99,27 @@ fn tools(find: impl Fn(&str) -> Option<PathBuf>) -> Vec<Check> {
             None => bad(t.missing, format!("{}: {} not found on PATH", t.purpose, t.names.join(", ")), t.fix),
         })
         .collect()
+}
+
+#[derive(Debug, Default)]
+struct Hardware {
+    vm: Option<String>,
+    lid: bool,
+    wlan: Vec<String>,
+    cpufreq: bool,
+}
+
+fn sysctl(name: &str) -> Option<String> {
+    run("sysctl", &["-n", name]).filter(|(ok, _)| *ok).map(|(_, v)| v.trim().to_owned())
+}
+
+fn hardware() -> Hardware {
+    Hardware {
+        vm: sysctl("kern.vm_guest").filter(|v| !v.is_empty() && v != "none"),
+        lid: sysctl("dev.acpi_lid.0.%desc").is_some(),
+        wlan: sysctl("net.wlan.devices").map(|v| v.split_whitespace().map(str::to_owned).collect()).unwrap_or_default(),
+        cpufreq: sysctl("dev.cpu.0.freq").is_some(),
+    }
 }
 
 fn doas_commands() -> Vec<Vec<&'static str>> {
@@ -136,18 +169,44 @@ fn wpa_verdict(iface: &str, ping: &str) -> Check {
     }
 }
 
+fn wifi_verdict(devices: &[String], sockets: &[String]) -> Option<Check> {
+    match (devices.first(), sockets.is_empty()) {
+        (None, true) => Some(skip("Wi-Fi: no wireless device")),
+        (Some(dev), true) => Some(bad(
+            Level::Warn,
+            format!("Wi-Fi: {} found, but wpa_supplicant isn't running", devices.join(", ")),
+            format!("sysrc wlans_{dev}=wlan0 ifconfig_wlan0=\"WPA DHCP\"; service netif restart"),
+        )),
+        (_, false) => None,
+    }
+}
+
 fn in_group(id_gn: &str, group: &str) -> bool {
     id_gn.split_whitespace().any(|g| g == group)
 }
 
-fn lid_verdict(state: &str) -> Check {
-    match state.trim() {
-        "NONE" => bad(
+fn lid_verdict(lid: bool, state: Option<&str>) -> Check {
+    match (lid, state.map(str::trim)) {
+        (false, _) => skip("lid switch: none on this machine"),
+        (true, Some("NONE")) => bad(
             Level::Warn,
             "closing the lid does nothing (hw.acpi.lid_switch_state=NONE)",
             "add hw.acpi.lid_switch_state=S3 to /etc/sysctl.conf, or run install.sh",
         ),
-        s => pass(format!("lid close: {s}")),
+        (true, Some(s)) => pass(format!("lid close: {s}")),
+        (true, None) => bad(Level::Warn, "lid switch: hw.acpi.lid_switch_state is unreadable", "sysctl hw.acpi"),
+    }
+}
+
+fn backlight_verdict(hw: &Hardware) -> Check {
+    match &hw.vm {
+        Some(vm) => skip(format!("brightness: no backlight device ({vm} virtual machine)")),
+        None if hw.lid => bad(
+            Level::Warn,
+            "brightness: this laptop's panel has no backlight device",
+            "load the GPU driver: pkg install drm-kmod; sysrc kld_list+=i915kms (Intel) or amdgpu (AMD); reboot",
+        ),
+        None => skip("brightness: no backlight device (external monitor)"),
     }
 }
 
@@ -165,13 +224,329 @@ fn find(name: &str) -> Option<PathBuf> {
         .find(|p| p.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
 }
 
-fn session(ctl: &Ctl, out: &mut Vec<Check>) {
-    if std::env::var_os("DISPLAY").is_none() {
+fn geometry(g: Geometry) -> String {
+    format!("{}x{}+{}+{}", g.width, g.height, g.x, g.y)
+}
+
+struct Desktop<'a> {
+    screen: &'a Screen,
+    windows: &'a [ClientWindow],
+    managed: &'a [(u64, String)],
+    monitors: &'a [BspMonitor],
+    ignore_struts: Option<bool>,
+    shell_running: bool,
+}
+
+fn bar_checks(d: &Desktop) -> Vec<Check> {
+    let mut out = Vec::new();
+    let bars: Vec<&ClientWindow> =
+        d.windows.iter().filter(|w| w.class == "mojave-shell" && w.viewable && !w.override_redirect).collect();
+    let Some(bar) = bars.first() else {
+        out.push(if d.shell_running {
+            bad(
+                Level::Fail,
+                "bar: mojave-shell runs, but no window has WM_CLASS mojave-shell, so bspwm can't recognise it",
+                REINSTALL,
+            )
+        } else {
+            bad(Level::Fail, "bar: mojave-shell isn't running", "bspc wm -r; see ~/.local/state/mojave/session.log")
+        });
+        return out;
+    };
+    if bars.len() > 1 {
+        out.push(bad(
+            Level::Fail,
+            format!("bar: {} mojave-shell windows", bars.len()),
+            "pkill -x mojave-shell; bspc wm -r",
+        ));
+    }
+    if !bar.window_type.iter().any(|t| t == DOCK) {
+        out.push(bad(Level::Fail, format!("bar: window type is {} instead of {DOCK}", types(bar)), REINSTALL));
+    }
+    if d.managed.iter().any(|(id, class)| *id == bar.id || class == "mojave-shell") {
+        out.push(bad(
+            Level::Fail,
+            "bar: bspwm manages (tiles) the bar window",
+            "mojavectl generate bspwm --write; bspc wm -r",
+        ));
+    }
+    let Some(primary) = d.screen.primary() else { return out };
+    let m = primary.geometry;
+    let g = bar.geometry;
+    if (g.x, g.y, g.width) != (m.x, m.y, m.width) {
+        out.push(bad(
+            Level::Fail,
+            format!("bar: window is {}, but the primary monitor is {}", geometry(g), geometry(m)),
+            "pkill -x mojave-shell (it restarts and reads the monitors again)",
+        ));
+    } else if out.is_empty() {
+        out.push(pass(format!("bar: dock across the primary monitor at {}", geometry(g))));
+    }
+    out.extend(reserved_check(d, bar, m));
+    out
+}
+
+fn types(w: &ClientWindow) -> String {
+    if w.window_type.is_empty() { "unset (normal)".into() } else { w.window_type.join(", ") }
+}
+
+fn reserved_check(d: &Desktop, bar: &ClientWindow, monitor: Geometry) -> Vec<Check> {
+    let mut out = Vec::new();
+    let Some(bsp) = bspwm::monitor_at(d.monitors, monitor) else {
+        out.push(bad(Level::Warn, format!("bar: bspwm has no monitor at {}", geometry(monitor)), "bspc wm -r"));
+        return out;
+    };
+    let room = bar.strut.as_ref().and_then(|s| s.get(2)).map(|top| *top as i64 - i64::from(monitor.y));
+    match room {
+        Some(room) if room != i64::from(bsp.top_padding) => out.push(bad(
+            Level::Warn,
+            format!("bar: bspwm keeps {}px free on {}, the bar needs {room}px", bsp.top_padding, bsp.name),
+            "pkill -x mojave-shell (it sets the padding again when it starts)",
+        )),
+        Some(room) => out.push(pass(format!("bar: {room}px reserved on {} (strut and bspwm padding agree)", bsp.name))),
+        None if bsp.top_padding <= 0 => out.push(bad(
+            Level::Warn,
+            format!("bar: no room reserved on {}; tiled windows go under the bar", bsp.name),
+            "pkill -x mojave-shell",
+        )),
+        None => out.push(pass(format!("bar: {}px reserved on {}", bsp.top_padding, bsp.name))),
+    }
+    if bar.strut.is_some() && d.ignore_struts == Some(false) {
         out.push(bad(
             Level::Warn,
-            "not inside an X session; session checks skipped",
-            "run `mojavectl doctor` in a terminal inside the Mojave session",
+            "bar: bspwm applies the bar's strut on top of the padding Mojave sets, so the room can be counted twice",
+            "mojavectl generate bspwm --write; bspc wm -r",
         ));
+    }
+    out
+}
+
+fn window_checks(d: &Desktop) -> Vec<Check> {
+    let mut out = Vec::new();
+    for w in d.windows.iter().filter(|w| w.viewable && w.class != "mojave-shell") {
+        let Some(role) = WindowRole::of_class(&w.class) else { continue };
+        if let Some(want) = role.window_type()
+            && !w.window_type.iter().any(|t| t == want)
+        {
+            out.push(bad(
+                Level::Fail,
+                format!("{}: window type is {} instead of {want}", w.class, types(w)),
+                REINSTALL,
+            ));
+        }
+        if !role.managed() && d.managed.iter().any(|(id, _)| *id == w.id) {
+            out.push(bad(
+                Level::Fail,
+                format!("{}: bspwm manages a window that should be unmanaged", w.class),
+                "mojavectl generate bspwm --write; bspc wm -r",
+            ));
+        }
+        if role.override_redirect() && !w.override_redirect {
+            out.push(bad(Level::Warn, format!("{}: window isn't override-redirect", w.class), REINSTALL));
+        }
+    }
+    let nameless = d.managed.iter().filter(|(_, class)| class.is_empty()).count();
+    if nameless > 0 {
+        out.push(bad(
+            Level::Warn,
+            format!("{nameless} managed window(s) without WM_CLASS; bspwm rules can't match them"),
+            format!("if Mojave windows are among them: {REINSTALL}"),
+        ));
+    }
+    out
+}
+
+fn monitor_check(screen: &Screen, monitors: &[BspMonitor]) -> Check {
+    let list: Vec<String> = screen
+        .monitors
+        .iter()
+        .map(|m| {
+            let name = if m.name.is_empty() { "screen" } else { &m.name };
+            format!("{name} {}{}", geometry(m.geometry), if m.primary { " (primary)" } else { "" })
+        })
+        .collect();
+    let missing: Vec<String> = screen
+        .monitors
+        .iter()
+        .filter(|m| !monitors.iter().any(|b| b.rectangle == Some(m.geometry)))
+        .map(|m| geometry(m.geometry))
+        .collect();
+    if !monitors.is_empty() && !missing.is_empty() {
+        return bad(
+            Level::Warn,
+            format!("monitors: bspwm has no monitor matching {} (RandR: {})", missing.join(", "), list.join(", ")),
+            "bspc wm -r",
+        );
+    }
+    pass(format!("monitors ({}x{} screen): {}", screen.width, screen.height, list.join(", ")))
+}
+
+fn renderer_check(setting: Renderer, env: Option<&str>, accel: &Acceleration) -> Check {
+    let gpu = || match &accel.render_node {
+        Some(node) => format!("{} with DRI3", node.display()),
+        None => "no usable /dev/dri render node".into(),
+    };
+    let reason = || match (&accel.render_node, accel.dri3) {
+        (None, _) => "no /dev/dri render node",
+        (Some(_), false) => "the X server has no DRI3",
+        (Some(_), true) => "",
+    };
+    match setting.choose(env, || accel.available()) {
+        RendererChoice::GtkDefault => pass(format!("GTK rendering: GPU ({})", gpu())),
+        RendererChoice::Software => {
+            pass(format!("GTK rendering: cairo (software): {}; normal for VMs and framebuffer drivers", reason()))
+        }
+        RendererChoice::Configured(name @ ("ngl" | "vulkan")) if !accel.available() => bad(
+            Level::Warn,
+            format!("GTK rendering: appearance.renderer forces {name}, but {}: Mesa renders on the CPU", reason()),
+            "mojavectl config set appearance.renderer auto",
+        ),
+        RendererChoice::Configured(name) => pass(format!("GTK rendering: {name} (appearance.renderer)")),
+        RendererChoice::Environment => {
+            pass(format!("GTK rendering: GSK_RENDERER={} from the environment", env.unwrap_or("")))
+        }
+    }
+}
+
+fn duplicate_check(name: &str, pids: &[u32]) -> Option<Check> {
+    (pids.len() > 1).then(|| {
+        let list: Vec<String> = pids.iter().map(u32::to_string).collect();
+        let fix =
+            if name == "bspwm" { "log out and in again".to_owned() } else { format!("pkill -x {name}; bspc wm -r") };
+        bad(Level::Fail, format!("{} copies of {name} running (pids {})", pids.len(), list.join(" ")), fix)
+    })
+}
+
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
+
+fn image_kind(path: &Path) -> Option<&'static str> {
+    let mut head = [0u8; 8];
+    std::io::Read::read_exact(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
+    if head == PNG_SIGNATURE {
+        Some("PNG")
+    } else if head[..3] == [0xff, 0xd8, 0xff] {
+        Some("JPEG")
+    } else {
+        None
+    }
+}
+
+fn png_size(path: &Path) -> Result<(u32, u32), String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().map_err(|e| e.to_string())?;
+    let mut buf = vec![0; reader.output_buffer_size().ok_or("image too large")?];
+    let info = reader.next_frame(&mut buf).map_err(|e| e.to_string())?;
+    Ok((info.width, info.height))
+}
+
+fn wallpaper_checks(
+    config: &Config,
+    root: Option<u64>,
+    screen: &Screen,
+    cache: Option<Result<(u32, u32), String>>,
+) -> Vec<Check> {
+    let a = &config.appearance;
+    let mut out = Vec::new();
+    let path = paths::cache_dir().join("wallpaper.png");
+    if a.adaptive_wallpaper {
+        match cache {
+            None => out.push(bad(
+                Level::Fail,
+                format!("wallpaper: mojaved hasn't drawn the adaptive wallpaper ({} is missing)", path.display()),
+                "grep 'mojaved: wallpaper' ~/.local/state/mojave/session.log",
+            )),
+            Some(Err(e)) => out.push(bad(
+                Level::Fail,
+                format!("wallpaper: {} is not a valid PNG: {e}", path.display()),
+                "pkill -x mojaved; bspc wm -r (mojaved redraws it when it starts)",
+            )),
+            Some(Ok((w, h))) if (w, h) != (screen.width, screen.height) => out.push(bad(
+                Level::Warn,
+                format!("wallpaper: drawn for {w}x{h}, but the screen is {}x{}", screen.width, screen.height),
+                "pkill -x mojaved; bspc wm -r (mojaved redraws it when it starts)",
+            )),
+            Some(Ok((w, h))) => out.push(pass(format!("wallpaper: adaptive, {w}x{h}, every monitor"))),
+        }
+    } else {
+        match &a.wallpaper {
+            None => out.push(skip("wallpaper: none chosen (adaptive wallpaper is off)")),
+            Some(p) => match image_kind(p) {
+                Some(kind) => out.push(pass(format!("wallpaper: {} ({kind})", p.display()))),
+                None if !p.exists() => out.push(bad(
+                    Level::Fail,
+                    format!("wallpaper: {} doesn't exist", p.display()),
+                    "pick another in Settings › Appearance",
+                )),
+                None => out.push(bad(
+                    Level::Fail,
+                    format!("wallpaper: {} is neither PNG nor JPEG", p.display()),
+                    "convert it to PNG or JPEG",
+                )),
+            },
+        }
+    }
+    if root.is_none() && (a.adaptive_wallpaper || a.wallpaper.is_some()) {
+        out.push(bad(
+            Level::Fail,
+            "wallpaper: the root window has no background pixmap (_XROOTPMAP_ID)",
+            "grep 'mojaved: wallpaper' ~/.local/state/mojave/session.log",
+        ));
+    }
+    out
+}
+
+fn pids(name: &str) -> Vec<u32> {
+    let uid = unsafe { libc::getuid() }.to_string();
+    run("pgrep", &["-x", "-U", &uid, name])
+        .map(|(_, text)| text.lines().filter_map(|l| l.trim().parse().ok()).collect())
+        .unwrap_or_default()
+}
+
+fn x_session(config: &Config, out: &mut Vec<Check>) {
+    let screen = match x11::screen() {
+        Ok(s) => s,
+        Err(e) => {
+            out.push(bad(Level::Fail, format!("X screen: {e}"), "check DISPLAY and XAUTHORITY"));
+            return;
+        }
+    };
+    let env = std::env::var("GSK_RENDERER").ok();
+    out.push(renderer_check(config.appearance.renderer, env.as_deref(), &x11::acceleration()));
+
+    let mut running = Vec::new();
+    for name in ["bspwm", "sxhkd", "picom", "mojaved", "mojave-shell"] {
+        let found = pids(name);
+        out.extend(duplicate_check(name, &found));
+        running.push((name, !found.is_empty()));
+    }
+    let dump = run("bspc", &["wm", "-d"]).filter(|(ok, _)| *ok).map(|(_, t)| t).unwrap_or_default();
+    let monitors = bspwm::parse_monitors(&dump).unwrap_or_default();
+    let managed = bspwm::managed_clients(&dump).unwrap_or_default();
+    let ignore_struts = run("bspc", &["config", "ignore_ewmh_struts"]).map(|(_, v)| v.trim() == "true");
+    out.push(monitor_check(&screen, &monitors));
+    match x11::client_windows() {
+        Ok(windows) => {
+            let d = Desktop {
+                screen: &screen,
+                windows: &windows,
+                managed: &managed,
+                monitors: &monitors,
+                ignore_struts,
+                shell_running: running.iter().any(|(n, r)| *n == "mojave-shell" && *r),
+            };
+            out.extend(bar_checks(&d));
+            out.extend(window_checks(&d));
+        }
+        Err(e) => out.push(bad(Level::Fail, format!("X windows: {e}"), "check DISPLAY and XAUTHORITY")),
+    }
+    let cache = paths::cache_dir().join("wallpaper.png");
+    let cache = cache.exists().then(|| png_size(&cache));
+    out.extend(wallpaper_checks(config, x11::root_pixmap().ok().flatten(), &screen, cache));
+}
+
+fn session(ctl: &Ctl, config: &Config, out: &mut Vec<Check>) {
+    if std::env::var_os("DISPLAY").is_none() {
+        out.push(skip("session: not inside an X session; run `mojavectl doctor` in a terminal in the session"));
         return;
     }
     let bus = std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
@@ -243,6 +618,7 @@ fn session(ctl: &Ctl, out: &mut Vec<Check>) {
             });
         }
     }
+    x_session(config, out);
 }
 
 fn doas(out: &mut Vec<Check>) {
@@ -261,7 +637,7 @@ fn doas(out: &mut Vec<Check>) {
     }
 }
 
-fn wifi(out: &mut Vec<Check>) {
+fn wifi(hw: &Hardware, out: &mut Vec<Check>) {
     let sockets: Vec<String> = std::fs::read_dir(WPA_DIR)
         .map(|dir| {
             dir.flatten()
@@ -270,28 +646,18 @@ fn wifi(out: &mut Vec<Check>) {
                 .collect()
         })
         .unwrap_or_default();
-    if sockets.is_empty() {
-        out.push(bad(
-            Level::Warn,
-            "wpa_supplicant isn't running: no Wi-Fi",
-            "set wlans_<driver>=\"wlan0\" and ifconfig_wlan0=\"WPA DHCP\" with sysrc, then `service netif restart`",
-        ));
-    }
+    out.extend(wifi_verdict(&hw.wlan, &sockets));
     for iface in sockets {
         let ping = run("wpa_cli", &["-p", WPA_DIR, "-i", &iface, "ping"]).map_or_else(String::new, |(_, t)| t);
         out.push(wpa_verdict(&iface, &ping));
     }
 }
 
-fn backlight(out: &mut Vec<Check>) {
+fn backlight(hw: &Hardware, out: &mut Vec<Check>) {
     let devices: Vec<PathBuf> =
         std::fs::read_dir(BACKLIGHT_DIR).map(|dir| dir.flatten().map(|e| e.path()).collect()).unwrap_or_default();
     if devices.is_empty() {
-        out.push(bad(
-            Level::Warn,
-            "no backlight device: brightness can't change (normal on desktops and VMs)",
-            "load the GPU driver: pkg install drm-kmod; sysrc kld_list+=i915kms (Intel) or amdgpu (AMD)",
-        ));
+        out.push(backlight_verdict(hw));
     }
     for dev in devices {
         out.push(match OpenOptions::new().write(true).open(&dev) {
@@ -305,7 +671,7 @@ fn backlight(out: &mut Vec<Check>) {
     }
 }
 
-fn system(out: &mut Vec<Check>) {
+fn system(hw: &Hardware, out: &mut Vec<Check>) {
     let groups = run("id", &["-Gn"]).map_or_else(String::new, |(_, t)| t);
     for (group, purpose) in
         [("wheel", "doas rules and Wi-Fi"), ("video", "brightness"), ("operator", "writing to USB sticks")]
@@ -320,16 +686,16 @@ fn system(out: &mut Vec<Check>) {
             )
         });
     }
-    if let Some((true, state)) = run("sysctl", &["-n", "hw.acpi.lid_switch_state"]) {
-        out.push(lid_verdict(&state));
-    }
+    out.push(lid_verdict(hw.lid, sysctl("hw.acpi.lid_switch_state").as_deref()));
     out.push(if Path::new(DEVD_PIPE).exists() {
         pass("devd: lid and power-button suspends lock first")
     } else {
         bad(Level::Warn, format!("{DEVD_PIPE} is missing: suspends won't lock first"), "service devd start")
     });
     let rc = |var: &str| run("sysrc", &["-n", var]).is_some_and(|(ok, v)| ok && v.trim() == "YES");
-    out.push(if rc("powerd_enable") {
+    out.push(if !hw.cpufreq {
+        skip("power profiles: no CPU frequency control (cpufreq) on this machine")
+    } else if rc("powerd_enable") {
         pass("powerd enabled (power profiles)")
     } else {
         bad(Level::Warn, "powerd is off: power profiles won't apply", "sysrc powerd_enable=YES; service powerd start")
@@ -363,8 +729,7 @@ fn system(out: &mut Vec<Check>) {
     }
 }
 
-fn terminal(out: &mut Vec<Check>) {
-    let config = Config::load(&paths::config_file()).unwrap_or_default();
+fn terminal(config: &Config, out: &mut Vec<Check>) {
     let program = config.launcher.terminal.split_whitespace().next().unwrap_or_default().to_owned();
     out.push(match find(&program) {
         Some(path) => pass(format!("terminal: {}", path.display())),
@@ -385,13 +750,18 @@ pub fn run_all(ctl: &Ctl) -> Vec<Check> {
             "run on the FreeBSD machine",
         ));
     }
+    let config = Config::load(&paths::config_file()).unwrap_or_default();
+    let hw = hardware();
+    if let Some(vm) = &hw.vm {
+        out.push(pass(format!("machine: {vm} virtual machine; checks for hardware it lacks are skipped")));
+    }
     out.extend(tools(find));
-    terminal(&mut out);
-    system(&mut out);
+    terminal(&config, &mut out);
+    system(&hw, &mut out);
     doas(&mut out);
-    wifi(&mut out);
-    backlight(&mut out);
-    session(ctl, &mut out);
+    wifi(&hw, &mut out);
+    backlight(&hw, &mut out);
+    session(ctl, &config, &mut out);
     out
 }
 
@@ -400,6 +770,7 @@ pub fn render(checks: &[Check]) -> String {
     for c in checks {
         let tag = match c.level {
             Level::Pass => "PASS",
+            Level::Skip => "SKIP",
             Level::Warn => "WARN",
             Level::Fail => "FAIL",
         };
@@ -427,6 +798,7 @@ pub fn doctor(ctl: &Ctl) -> Res {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mojave_core::system::Monitor;
 
     #[test]
     fn reads_doas_check_output() {
@@ -457,8 +829,9 @@ mod tests {
         let wm = checks.iter().find(|c| c.what.starts_with("window manager:")).unwrap();
         assert_eq!(wm.level, Level::Fail);
         assert_eq!(wm.fix.as_deref(), Some("pkg install bspwm"));
-        let wallpaper = checks.iter().find(|c| c.what.starts_with("wallpaper:")).unwrap();
+        let wallpaper = checks.iter().find(|c| c.what.starts_with("JPEG wallpapers")).unwrap();
         assert_eq!(wallpaper.level, Level::Warn);
+        assert!(!wallpaper.what.contains("feh"));
     }
 
     #[test]
@@ -472,20 +845,255 @@ mod tests {
     }
 
     #[test]
+    fn missing_hardware_is_skipped_not_warned() {
+        assert_eq!(wifi_verdict(&[], &[]).map(|c| c.level), Some(Level::Skip));
+        let unconfigured = wifi_verdict(&["iwm0".into()], &[]).unwrap();
+        assert_eq!(unconfigured.level, Level::Warn);
+        assert!(unconfigured.fix.unwrap().contains("wlans_iwm0=wlan0"));
+        assert!(wifi_verdict(&["iwm0".into()], &["wlan0".into()]).is_none(), "the socket check takes over");
+
+        assert_eq!(lid_verdict(false, Some("NONE")).level, Level::Skip, "VMs and desktops report NONE too");
+        assert_eq!(lid_verdict(true, Some("NONE\n")).level, Level::Warn);
+        assert_eq!(lid_verdict(true, Some("S3\n")).level, Level::Pass);
+
+        let vm = Hardware { vm: Some("vmware".into()), ..Default::default() };
+        let check = backlight_verdict(&vm);
+        assert_eq!(check.level, Level::Skip);
+        assert!(check.fix.is_none() && check.what.contains("vmware"));
+        assert_eq!(backlight_verdict(&Hardware::default()).level, Level::Skip);
+        let laptop = backlight_verdict(&Hardware { lid: true, ..Default::default() });
+        assert_eq!(laptop.level, Level::Warn);
+        assert!(laptop.fix.unwrap().contains("drm-kmod"));
+    }
+
+    #[test]
     fn groups_match_whole_names() {
         assert!(in_group("tim wheel video operator\n", "video"));
         assert!(!in_group("tim wheel videoext\n", "video"));
     }
 
     #[test]
-    fn lid_none_warns() {
-        assert_eq!(lid_verdict("NONE\n").level, Level::Warn);
-        assert_eq!(lid_verdict("S3\n").level, Level::Pass);
+    fn renders_a_fix_under_each_problem() {
+        let text = render(&[
+            pass("doas zzz"),
+            skip("Wi-Fi: no wireless device"),
+            bad(Level::Fail, "doas shutdown -p now: not permitted", "run it"),
+        ]);
+        assert_eq!(
+            text,
+            "PASS  doas zzz\nSKIP  Wi-Fi: no wireless device\nFAIL  doas shutdown -p now: not permitted\n      fix: run it\n"
+        );
+    }
+
+    fn g(x: i32, y: i32, width: u32, height: u32) -> Geometry {
+        Geometry { x, y, width, height }
+    }
+
+    fn vm_screen() -> Screen {
+        Screen {
+            width: 2358,
+            height: 1280,
+            monitors: vec![Monitor { name: "default".into(), primary: true, geometry: g(0, 0, 2358, 1280) }],
+        }
+    }
+
+    fn bar(window_type: &[&str], geometry: Geometry, strut_top: Option<u64>) -> ClientWindow {
+        ClientWindow {
+            id: 0x1a00003,
+            instance: "mojave-shell".into(),
+            class: "mojave-shell".into(),
+            window_type: window_type.iter().map(|s| (*s).to_owned()).collect(),
+            override_redirect: false,
+            viewable: true,
+            geometry,
+            strut: strut_top.map(|t| vec![0, 0, t, 0, 0, 0, 0, 0, 0, 2357, 0, 0]),
+        }
+    }
+
+    fn bsp(top_padding: i32) -> Vec<BspMonitor> {
+        vec![BspMonitor { id: 1, name: "default".into(), rectangle: Some(g(0, 0, 2358, 1280)), top_padding }]
+    }
+
+    fn levels(checks: &[Check]) -> Vec<Level> {
+        checks.iter().map(|c| c.level).collect()
     }
 
     #[test]
-    fn renders_a_fix_under_each_problem() {
-        let text = render(&[pass("doas zzz"), bad(Level::Fail, "doas shutdown -p now: not permitted", "run it")]);
-        assert_eq!(text, "PASS  doas zzz\nFAIL  doas shutdown -p now: not permitted\n      fix: run it\n");
+    fn a_docked_bar_with_matching_padding_passes() {
+        let screen = vm_screen();
+        let windows = [bar(&[DOCK], g(0, 0, 2358, 26), Some(26))];
+        let monitors = bsp(26);
+        let d = Desktop {
+            screen: &screen,
+            windows: &windows,
+            managed: &[],
+            monitors: &monitors,
+            ignore_struts: Some(true),
+            shell_running: true,
+        };
+        let checks = bar_checks(&d);
+        assert_eq!(levels(&checks), [Level::Pass, Level::Pass], "{checks:?}");
+        assert!(window_checks(&d).is_empty());
+    }
+
+    #[test]
+    fn the_reported_tiled_bar_fails() {
+        let screen = vm_screen();
+        let mut tiled = bar(&["_NET_WM_WINDOW_TYPE_NORMAL"], g(8, 8, 1163, 1264), None);
+        tiled.class.clear();
+        tiled.instance.clear();
+        let windows = [tiled];
+        let managed = [(0x1a00003, String::new())];
+        let monitors = bsp(0);
+        let d = Desktop {
+            screen: &screen,
+            windows: &windows,
+            managed: &managed,
+            monitors: &monitors,
+            ignore_struts: Some(false),
+            shell_running: true,
+        };
+        let checks = bar_checks(&d);
+        assert_eq!(levels(&checks), [Level::Fail]);
+        assert!(checks[0].what.contains("WM_CLASS"));
+        let others = window_checks(&d);
+        assert_eq!(levels(&others), [Level::Warn]);
+        assert!(others[0].what.contains("without WM_CLASS"));
+    }
+
+    #[test]
+    fn wrong_type_geometry_padding_and_double_struts_are_reported() {
+        let screen = vm_screen();
+        let windows = [bar(&[], g(0, 0, 1920, 26), Some(26))];
+        let managed = [(0x1a00003, "mojave-shell".to_owned())];
+        let monitors = bsp(52);
+        let d = Desktop {
+            screen: &screen,
+            windows: &windows,
+            managed: &managed,
+            monitors: &monitors,
+            ignore_struts: Some(false),
+            shell_running: true,
+        };
+        let checks = bar_checks(&d);
+        let text: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(levels(&checks), [Level::Fail, Level::Fail, Level::Fail, Level::Warn, Level::Warn], "{text:?}");
+        assert!(text[0].contains("unset (normal)"));
+        assert!(text[1].contains("manages"));
+        assert!(text[2].contains("1920x26+0+0") && text[2].contains("2358x1280+0+0"));
+        assert!(text[3].contains("52px") && text[3].contains("26px"));
+        assert!(text[4].contains("twice"));
+    }
+
+    #[test]
+    fn bar_on_a_monitor_bspwm_doesnt_know_and_duplicates() {
+        let screen = vm_screen();
+        let windows = [bar(&[DOCK], g(0, 0, 2358, 26), Some(26)), bar(&[DOCK], g(0, 0, 2358, 26), Some(26))];
+        let d = Desktop {
+            screen: &screen,
+            windows: &windows,
+            managed: &[],
+            monitors: &[],
+            ignore_struts: Some(true),
+            shell_running: true,
+        };
+        assert_eq!(levels(&bar_checks(&d)), [Level::Fail, Level::Warn]);
+        assert!(duplicate_check("mojaved", &[10]).is_none());
+        let dup = duplicate_check("mojave-shell", &[10, 11]).unwrap();
+        assert_eq!(dup.level, Level::Fail);
+        assert!(dup.what.contains("10 11"));
+    }
+
+    #[test]
+    fn overlays_must_carry_their_roles() {
+        let screen = vm_screen();
+        let mut launcher = bar(&["_NET_WM_WINDOW_TYPE_NORMAL"], g(900, 450, 560, 380), None);
+        launcher.class = "mojave-launcher".into();
+        launcher.id = 7;
+        let mut notify = bar(&["_NET_WM_WINDOW_TYPE_NOTIFICATION"], g(1950, 40, 400, 600), None);
+        notify.class = "mojave-notify".into();
+        notify.id = 8;
+        let mut settings = bar(&["_NET_WM_WINDOW_TYPE_NORMAL"], g(0, 26, 880, 600), None);
+        settings.class = "mojave-settings".into();
+        settings.id = 9;
+        let windows = [launcher, notify, settings];
+        let managed =
+            [(7, "mojave-launcher".to_owned()), (8, "mojave-notify".to_owned()), (9, "mojave-settings".to_owned())];
+        let d = Desktop {
+            screen: &screen,
+            windows: &windows,
+            managed: &managed,
+            monitors: &[],
+            ignore_struts: Some(true),
+            shell_running: true,
+        };
+        let checks = window_checks(&d);
+        let text: Vec<&str> = checks.iter().map(|c| c.what.as_str()).collect();
+        assert_eq!(levels(&checks), [Level::Fail, Level::Fail], "{text:?}");
+        assert!(text[0].starts_with("mojave-launcher: window type"));
+        assert!(text[1].starts_with("mojave-notify: bspwm manages"));
+    }
+
+    #[test]
+    fn monitors_must_match_between_randr_and_bspwm() {
+        let screen = vm_screen();
+        assert_eq!(monitor_check(&screen, &bsp(0)).level, Level::Pass);
+        assert!(monitor_check(&screen, &bsp(0)).what.contains("default 2358x1280+0+0 (primary)"));
+        let stale = [BspMonitor { rectangle: Some(g(0, 0, 1920, 1080)), ..bsp(0).remove(0) }];
+        assert_eq!(monitor_check(&screen, &stale).level, Level::Warn);
+        assert_eq!(monitor_check(&Screen::single(800, 600), &[]).level, Level::Pass);
+    }
+
+    #[test]
+    fn software_rendering_is_fine_unless_gl_is_forced() {
+        let none = Acceleration { render_node: None, dri3: false };
+        let gpu = Acceleration { render_node: Some("/dev/dri/renderD128".into()), dri3: true };
+        let vm = renderer_check(Renderer::Auto, None, &none);
+        assert_eq!(vm.level, Level::Pass);
+        assert!(vm.what.contains("cairo") && vm.what.contains("render node"));
+        assert!(renderer_check(Renderer::Auto, None, &gpu).what.contains("renderD128"));
+        let forced = renderer_check(Renderer::Gl, None, &none);
+        assert_eq!(forced.level, Level::Warn);
+        assert_eq!(forced.fix.as_deref(), Some("mojavectl config set appearance.renderer auto"));
+        assert_eq!(renderer_check(Renderer::Vulkan, None, &gpu).level, Level::Pass);
+        let no_dri3 = Acceleration { render_node: Some("/dev/dri/renderD128".into()), dri3: false };
+        assert!(renderer_check(Renderer::Auto, None, &no_dri3).what.contains("DRI3"));
+    }
+
+    #[test]
+    fn wallpaper_checks_follow_the_selection() {
+        let screen = vm_screen();
+        let mut c = Config::default();
+        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, Some(Ok((2358, 1280))))), [Level::Pass]);
+        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, Some(Ok((1920, 1080))))), [Level::Warn]);
+        assert_eq!(
+            levels(&wallpaper_checks(&c, None, &screen, Some(Err("unexpected end of file".into())))),
+            [Level::Fail, Level::Fail]
+        );
+        assert_eq!(levels(&wallpaper_checks(&c, None, &screen, None)), [Level::Fail, Level::Fail]);
+
+        c.appearance.adaptive_wallpaper = false;
+        assert_eq!(levels(&wallpaper_checks(&c, None, &screen, None)), [Level::Skip]);
+        c.appearance.wallpaper = Some("/nonexistent/mojave.png".into());
+        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, None)), [Level::Fail]);
+    }
+
+    #[test]
+    fn image_kinds_and_png_validity() {
+        let dir = std::env::temp_dir().join(format!("mojavectl-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("a.png");
+        mojave_theme::wallpaper::save_png(&[1, 2, 3, 255].repeat(6), 3, 2, &png).unwrap();
+        assert_eq!(image_kind(&png), Some("PNG"));
+        assert_eq!(png_size(&png), Ok((3, 2)));
+        let bytes = std::fs::read(&png).unwrap();
+        std::fs::write(&png, &bytes[..bytes.len() - 20]).unwrap();
+        assert!(png_size(&png).is_err(), "truncated");
+        let jpeg = dir.join("a.jpg");
+        std::fs::write(&jpeg, [0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(image_kind(&jpeg), Some("JPEG"));
+        std::fs::write(&jpeg, b"GIF89a..").unwrap();
+        assert_eq!(image_kind(&jpeg), None);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -222,6 +222,8 @@ enum Target {
     Sxhkd,
     Picom,
     Xresources,
+    #[value(help = "xterm colours and font (app-defaults/XTerm; your own X resources win)")]
+    Xterm,
 }
 
 type Res<T = ()> = Result<T, String>;
@@ -635,15 +637,15 @@ fn generate(ctl: &Ctl, target: Target, write: bool) -> Res {
         Target::Sxhkd => ("sxhkdrc", export::sxhkdrc(&config)),
         Target::Picom => ("picom.conf", export::picom_conf(&config)),
         Target::Xresources => ("Xresources", export::xresources(&tokens()?)),
+        Target::Xterm => ("app-defaults/XTerm", export::xterm_defaults(&config, &tokens()?)),
     };
     if !write {
         print!("{text}");
         return Ok(());
     }
-    let dir = paths::config_dir();
-    let path = dir.join(name);
+    let path = paths::config_dir().join(name);
     let io_err = |e: io::Error| format!("{}: {e}", path.display());
-    std::fs::create_dir_all(&dir).map_err(io_err)?;
+    std::fs::create_dir_all(path.parent().expect("inside the config dir")).map_err(io_err)?;
     std::fs::write(&path, text).map_err(io_err)?;
     if matches!(target, Target::Bspwm) {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(io_err)?;

@@ -211,6 +211,49 @@ pub struct Geometry {
     pub height: u32,
 }
 
+impl Geometry {
+    pub fn right(&self) -> i64 {
+        i64::from(self.x) + i64::from(self.width)
+    }
+
+    pub fn bottom(&self) -> i64 {
+        i64::from(self.y) + i64::from(self.height)
+    }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        self.x <= x && i64::from(x) < self.right() && self.y <= y && i64::from(y) < self.bottom()
+    }
+
+    pub fn overlaps_horizontally(&self, other: &Geometry) -> bool {
+        i64::from(self.x) < other.right() && i64::from(other.x) < self.right()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Monitor {
+    pub name: String,
+    pub primary: bool,
+    pub geometry: Geometry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Screen {
+    pub width: u32,
+    pub height: u32,
+    pub monitors: Vec<Monitor>,
+}
+
+impl Screen {
+    pub fn single(width: u32, height: u32) -> Screen {
+        let geometry = Geometry { x: 0, y: 0, width, height };
+        Screen { width, height, monitors: vec![Monitor { name: String::new(), primary: true, geometry }] }
+    }
+
+    pub fn primary(&self) -> Option<&Monitor> {
+        self.monitors.iter().find(|m| m.primary).or(self.monitors.first())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputMode {
     pub size: Resolution,

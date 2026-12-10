@@ -42,7 +42,8 @@ pub fn popup_host(ctx: &mojave_ui::Ctx, parent: &impl IsA<gtk::Widget>) {
     popover.set_child(Some(&content));
 }
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Notify", title: "Notifications", width: 400, height: 600 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-notify", id: "org.mojave.Notify", title: "Notifications", width: 400, height: 600 };
 
 const STYLE: &str = include_str!("style.css");
 const LAYERS: mojave_ui::theme::StyleLayers = &[

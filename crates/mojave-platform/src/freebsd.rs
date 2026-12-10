@@ -175,10 +175,22 @@ impl Display for BsdDisplay {
 
     fn set_wallpaper(&self, path: &Path) -> Result<()> {
         let path = path.to_str().ok_or_else(|| PlatformError::Command("wallpaper path is not valid UTF-8".into()))?;
-        first_success(&[
-            ("xwallpaper", &|| cmd::run("xwallpaper", &["--zoom", path])),
-            ("feh", &|| cmd::run("feh", &["--no-fehbg", "--bg-fill", path])),
-        ])
+        if !have("xwallpaper") {
+            return Err(PlatformError::Command("xwallpaper is not installed (pkg install xwallpaper)".into()));
+        }
+        cmd::run("xwallpaper", &["--zoom", path])
+    }
+
+    fn screen(&self) -> Result<mojave_core::system::Screen> {
+        x11::screen()
+    }
+
+    fn set_root_image(&self, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
+        x11::set_root_image(width, height, rgba)
+    }
+
+    fn watch_screen(&self, on_change: &mut dyn FnMut()) -> Result<()> {
+        x11::watch_screen(on_change)
     }
 
     fn screenshot(&self, mode: ScreenshotMode, path: &Path) -> Result<()> {

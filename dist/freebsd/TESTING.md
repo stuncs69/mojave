@@ -1,13 +1,13 @@
 # Hardware test round
 
-Run it in a VM first (VirtualBox, bhyve or QEMU, UEFI, 2 GB RAM), then on a
-laptop. Each step says what to do, what should happen, and where to look when it
-doesn't.
+Run it in a VM first (VMware Workstation, VirtualBox, bhyve or QEMU, UEFI,
+2 GB RAM), then on a laptop. Each step says what to do, what should happen, and
+where to look when it doesn't.
 
 Where to look:
 
 - **doctor**: `mojavectl doctor` in a terminal inside the session. Every FAIL/WARN
-  line comes with a fix.
+  line comes with a fix; SKIP lines are hardware the machine doesn't have.
 - **session.log**: `~/.local/state/mojave/session.log`, the output of mojaved,
   mojave-shell, mojave-supervise, bspwm and sxhkd.
 - **login.log**: `/var/log/mojave-login.log`, the greeter, Xorg start, PAM and the
@@ -40,8 +40,9 @@ Write down the machine, the FreeBSD version, and the result of every step.
    greeter is usable again.
 3. Log in with the right one. Expect: wallpaper, bar on top, no error popups
    within 10 s. If not: session.log.
-4. `mojavectl doctor`. Expect: no FAIL. WARNs only for things the machine
-   lacks (no backlight in a VM, no Wi-Fi).
+4. `mojavectl doctor`. Expect: no FAIL and no WARN on a fresh install. Missing
+   hardware shows as SKIP, not WARN: in a VM the lid switch, Wi-Fi, backlight
+   and power profiles are SKIP, and no GPU driver is suggested.
 
 ## 3. Lock and suspend
 
@@ -179,3 +180,120 @@ Laptop with a wlan device configured in rc.conf (`wlans_iwlwifi0=wlan0`,
    crash); `bspc wm -r` starts it again.
 6. Log out (power menu > Log out). Expect: the greeter returns, and no Mojave
    process of USER is left (`pgrep -lu USER mojave`).
+
+Sections 15 to 21 check the X11 integration, which the GTK preview can't show.
+Some steps use `xprop` and `xwininfo` (`pkg install xprop xwininfo`; Mojave
+doesn't need them).
+
+## 15. Window management
+
+1. `bspc query -T -d | grep -o '"className":"[^"]*"'`. Expect: no
+   `mojave-shell` (the bar isn't a bspwm node), and no empty class name for a
+   Mojave window. If the bar is listed: doctor's "bar:" lines.
+2. `xprop -name mojave-shell WM_CLASS _NET_WM_WINDOW_TYPE _NET_WM_STRUT_PARTIAL`.
+   Expect: `"mojave-shell", "mojave-shell"`, `_NET_WM_WINDOW_TYPE_DOCK`, and a
+   strut whose third value is the bar height (in device pixels).
+3. `bspc query -T -m | grep -o '"padding":{[^}]*}'` and
+   `bspc config ignore_ewmh_struts`. Expect: `top` equals the bar height, and
+   `true`. Open three xterms: the first tile starts right under the bar, with
+   no double gap. Change Settings › Bar height: the padding follows within a
+   second.
+4. The bar spans the whole primary monitor, also at sizes like 2358x1280:
+   `xwininfo -name mojave-shell` shows the monitor's x, y and width.
+5. `super + space` (launcher). Expect: floating, centred on the focused
+   monitor, above tiled windows, not in the bar's window list; it doesn't move
+   other windows. Escape closes it.
+6. `mojave-control` from a terminal (the bar's own quick settings is a
+   popover). Expect: a floating panel under the right end of the bar, above
+   tiled windows; typing in its fields works.
+7. `mojavectl notify test hello`. Expect: the popup appears under the bar's
+   right end, the focused window keeps the keyboard (keep typing in an xterm).
+   `mojave-notify` from a terminal: an unmanaged window under the bar that
+   doesn't take focus.
+8. `super + comma` (Settings), `super + e` (Files), `super + m` (Monitor).
+   Expect: ordinary tiled windows with borders, listed in the bar.
+9. Lock (`super + Escape`) with an xterm focused. Expect: the lock screen
+   covers every monitor, including the bar; keys typed go to the password
+   field; nothing reaches the windows below.
+10. Log out. The greeter covers every monitor at its own position, with no
+   window manager running (`pgrep bspwm` is empty).
+
+## 16. Wallpaper
+
+1. After login: `xprop -root _XROOTPMAP_ID` names a pixmap, and
+   `file ~/.cache/mojave/wallpaper.png` reports the screen size
+   (`xrandr --current | head -1`). No `mojaved: wallpaper` or `xwallpaper`
+   errors in session.log. doctor's "wallpaper:" line is PASS.
+2. `mojavectl phase set night`, then `dawn`, `daylight`, `dusk`. Expect: the
+   wallpaper changes within a few seconds each time. `mojavectl phase set adaptive`.
+3. Settings › Appearance: turn the adaptive wallpaper off and pick a PNG.
+   Expect: it fills every monitor (cropped, not stretched). Pick a JPEG: it is
+   shown through xwallpaper. Pick a GIF: session.log says it isn't PNG or
+   JPEG, doctor FAILs with the same. Turn the adaptive wallpaper back on: it
+   returns at once.
+4. `pkill -x mojaved; bspc wm -r` three times quickly. Expect: no
+   `.wallpaper.png.*.tmp` files left in ~/.cache/mojave.
+
+## 17. Monitor geometry and hotplug
+
+1. `xrandr --current`. Write down the output names; Mojave must not care what
+   they are called (`default` on scfb/vesa, the driver's own names on
+   xf86-video-vmware or drm-kmod). doctor's "monitors:" line lists the same rectangles.
+2. VM: resize the VMware window with "Autofit guest" (xf86-video-vmware and
+   open-vm-tools), or `xrandr -s 1600x900`. Expect: within 2 s the bar spans
+   the new width, bspwm's padding is unchanged, and the wallpaper is redrawn
+   at the new size (step 16.1).
+3. Two monitors with the primary on the right or lower one
+   (`xrandr --output B --primary --right-of A`, non-zero origin). Expect: the
+   bar on B only, B's padding equal to the bar height, A's padding 0; the
+   wallpaper drawn per monitor without stretching across both.
+4. Unplug and replug the second monitor. Expect: as 6.1/6.4; doctor's
+   "monitors:" line has no WARN afterwards.
+5. HiDPI: `GDK_SCALE=2` in ~/.profile, log in again. Expect: the bar twice as
+   tall in device pixels, padding and strut match it (15.2/15.3).
+
+## 18. Rendering
+
+1. In the VM: doctor's "GTK rendering:" line says cairo (software) and why
+   (no render node or no DRI3). session.log has one "no accelerated rendering"
+   line from mojave-shell, and no `Failed to save pipeline cache` warnings.
+   Mesa's "DRI3 error" lines may still appear once per program (GTK probes
+   EGL at start); they are harmless.
+2. `mojavectl config set appearance.renderer gl`, then log out and in.
+   Expect: everything still draws (on llvmpipe), and doctor WARNs that GL is
+   forced without a GPU. Set it back to `auto`.
+3. On a laptop with drm-kmod: doctor names the render node and GTK's default
+   renderer is used.
+
+## 19. Terminal
+
+1. On a fresh account, `super + Return`. Expect: xterm in Iosevka with the
+   phase palette, no scrollbar, padding that follows the style.
+   `~/.config/mojave/app-defaults/XTerm` exists.
+2. Put `XTerm*background: red` in ~/.Xresources and `xrdb -merge
+   ~/.Xresources`. Expect: new xterms are red; Mojave's file doesn't override
+   it. Remove the line again.
+3. `mojavectl phase set night`, open a new xterm: dark palette; `daylight`: light.
+
+## 20. Interface styles in the session
+
+For each of modern, classic, soft and console
+(`mojavectl config set appearance.style NAME`):
+
+1. The bar keeps its height through the change and stays a dock (15.1);
+   padding follows the new bar height (15.3).
+2. Spacing, typography, borders and corner radius match the preview
+   (`mojave-shell --preview` on another machine); soft's floating bar shows
+   its rounded corners with picom running, and square ones without it.
+3. Soft uses Inter when it is installed; FreeBSD has no Inter package, so it
+   falls back to IBM Plex Sans. Note it, it isn't a failure.
+
+## 21. doctor
+
+1. In the VM: SKIP for lid switch, Wi-Fi, brightness and power profiles;
+   PASS for bar, monitors, wallpaper and rendering.
+2. `bspc rule -a mojave-shell manage=on; pkill -x mojave-shell`. Expect: doctor
+   FAILs "bspwm manages (tiles) the bar window". `bspc wm -r` restores the
+   rules.
+3. Start a second bar: `mojave-shell & sleep 3; mojavectl doctor`. Expect: the
+   second copy exits at once (single instance); doctor reports no duplicate.

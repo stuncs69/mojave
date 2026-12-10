@@ -5,7 +5,6 @@ pub mod state;
 mod ui;
 pub mod users;
 mod widgets;
-pub mod x11;
 
 pub use ui::{Greeter, GreeterOptions, build};
 

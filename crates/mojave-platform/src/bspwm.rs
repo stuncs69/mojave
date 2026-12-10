@@ -4,7 +4,8 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use mojave_core::system::{WindowInfo, WorkspaceInfo};
+use mojave_core::system::{Geometry, WindowInfo, WorkspaceInfo};
+use mojave_core::window::WindowRole;
 use serde::Deserialize;
 
 use crate::cmd;
@@ -114,14 +115,31 @@ impl WindowManager for Bspwm {
         cmd::run(&self.program, &["node", &format!("{id:#x}"), "-f"])
     }
 
-    fn reserve_top(&self, monitor: &str, height: u32) -> Result<()> {
-        let current = self.settled_monitors(|c| c.iter().any(|m| m == monitor))?;
-        if !current.iter().any(|m| m == monitor) {
-            return Err(PlatformError::Command(format!("bspwm has no monitor {monitor}")));
+    fn reserve_top(&self, monitor: Geometry, height: u32) -> Result<()> {
+        let state = || {
+            let dump = cmd::output(&self.program, &["wm", "-d"])?;
+            parse_monitors(&dump).map_err(|e| PlatformError::Command(format!("bspc wm -d: {e}")))
+        };
+        let mut current = state()?;
+        for _ in 0..SETTLE_STEPS {
+            if monitor_at(&current, monitor).is_some() {
+                break;
+            }
+            thread::sleep(SETTLE_STEP);
+            current = state()?;
         }
+        let Some(target) = monitor_at(&current, monitor).map(|m| m.id) else {
+            let Geometry { x, y, width, height } = monitor;
+            return Err(PlatformError::Command(format!("bspwm has no monitor at {width}x{height}+{x}+{y}")));
+        };
         for m in &current {
-            let padding = if m == monitor { height } else { 0 };
-            cmd::run(&self.program, &["config", "-m", m, "top_padding", &padding.to_string()])?;
+            let padding = if m.id == target { height } else { 0 };
+            if m.top_padding != padding as i32 {
+                cmd::run(
+                    &self.program,
+                    &["config", "-m", &format!("{:#x}", m.id), "top_padding", &padding.to_string()],
+                )?;
+            }
         }
         Ok(())
     }
@@ -188,6 +206,46 @@ pub fn parse_report(line: &str) -> Vec<WorkspaceInfo> {
     if focused < monitors.len() { monitors.swap_remove(focused).1 } else { Vec::new() }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BspMonitor {
+    pub id: u32,
+    pub name: String,
+    pub rectangle: Option<Geometry>,
+    pub top_padding: i32,
+}
+
+pub fn monitor_at(monitors: &[BspMonitor], want: Geometry) -> Option<&BspMonitor> {
+    monitors
+        .iter()
+        .find(|m| m.rectangle == Some(want))
+        .or_else(|| monitors.iter().find(|m| m.rectangle.is_some_and(|r| r.contains(want.x, want.y))))
+}
+
+pub fn parse_monitors(json: &str) -> Result<Vec<BspMonitor>, serde_json::Error> {
+    let state: State = serde_json::from_str(json)?;
+    Ok(state
+        .monitors
+        .into_iter()
+        .map(|m| BspMonitor { id: m.id, name: m.name, rectangle: m.rectangle, top_padding: m.padding.top })
+        .collect())
+}
+
+pub fn managed_clients(json: &str) -> Result<Vec<(u64, String)>, serde_json::Error> {
+    let state: State = serde_json::from_str(json)?;
+    let mut out = Vec::new();
+    for desktop in state.monitors.iter().flat_map(|m| &m.desktops) {
+        let mut stack: Vec<&Node> = desktop.root.as_deref().into_iter().collect();
+        while let Some(node) = stack.pop() {
+            if let Some(client) = &node.client {
+                out.push((u64::from(node.id), client.class_name.clone()));
+            }
+            stack.extend(node.second_child.as_deref());
+            stack.extend(node.first_child.as_deref());
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
@@ -201,8 +259,19 @@ struct State {
 #[serde(rename_all = "camelCase")]
 struct Monitor {
     id: u32,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    rectangle: Option<Geometry>,
+    #[serde(default)]
+    padding: Padding,
     focused_desktop_id: u32,
     desktops: Vec<Desktop>,
+}
+
+#[derive(Deserialize, Default)]
+struct Padding {
+    top: i32,
 }
 
 #[derive(Deserialize)]
@@ -259,7 +328,9 @@ pub fn parse_state(json: &str) -> Result<Vec<WindowInfo>, serde_json::Error> {
             if node.hidden {
                 continue;
             }
-            if let Some(client) = &node.client {
+            if let Some(client) = &node.client
+                && WindowRole::of_class(&client.class_name).is_none_or(WindowRole::listed)
+            {
                 windows.push(WindowInfo {
                     id: node.id.into(),
                     desktop: index,
@@ -428,5 +499,60 @@ mod tests {
             "focusHistory":[],"stackingList":[]}"#;
         assert!(parse_state(json).unwrap().is_empty());
         assert!(parse_state("not json").is_err());
+    }
+
+    #[test]
+    fn monitors_carry_rectangles_and_padding() {
+        let got = parse_monitors(STATE).unwrap();
+        let summary: Vec<(&str, Option<Geometry>, i32)> =
+            got.iter().map(|m| (m.name.as_str(), m.rectangle, m.top_padding)).collect();
+        assert_eq!(
+            summary,
+            [
+                ("eDP-1", Some(Geometry { x: 0, y: 0, width: 1920, height: 1080 }), 26),
+                ("HDMI-1", Some(Geometry { x: 1920, y: 0, width: 2560, height: 1440 }), 0),
+            ]
+        );
+        let classes: Vec<String> = managed_clients(STATE).unwrap().into_iter().map(|(_, c)| c).collect();
+        assert_eq!(classes, ["XTerm", "firefox", "mpv", "Gimp"]);
+    }
+
+    #[test]
+    fn bar_monitor_is_found_by_geometry_whatever_its_name() {
+        let m = |id, x, y, width, height| BspMonitor {
+            id,
+            name: if id == 1 { "default".into() } else { "MONITOR".into() },
+            rectangle: Some(Geometry { x, y, width, height }),
+            top_padding: 0,
+        };
+        let monitors = [m(1, 0, 0, 2358, 1280), m(2, 2358, 300, 1920, 1080)];
+        let at = |x, y, width, height| monitor_at(&monitors, Geometry { x, y, width, height }).map(|m| m.id);
+        assert_eq!(at(0, 0, 2358, 1280), Some(1));
+        assert_eq!(at(2358, 300, 1920, 1080), Some(2));
+        assert_eq!(at(2358, 300, 1280, 720), Some(2), "a stale size still finds the monitor by its origin");
+        assert_eq!(at(5000, 0, 800, 600), None);
+        let unknown = BspMonitor { rectangle: None, ..m(3, 0, 0, 1, 1) };
+        assert_eq!(monitor_at(&[unknown], Geometry { x: 0, y: 0, width: 1, height: 1 }), None);
+    }
+
+    #[test]
+    fn mojave_overlays_stay_out_of_the_window_list() {
+        let json = STATE
+            .replace(r#""className":"firefox""#, r#""className":"mojave-launcher""#)
+            .replace(r#""className":"Gimp""#, r#""className":"mojave-settings""#);
+        let classes: Vec<String> = parse_state(&json).unwrap().into_iter().map(|w| w.class).collect();
+        assert_eq!(classes, ["XTerm", "mojave-settings"]);
+    }
+
+    #[test]
+    #[ignore]
+    fn reserves_room_on_a_live_bspwm() {
+        let state = || parse_monitors(&cmd::output("bspc", &["wm", "-d"]).unwrap()).unwrap();
+        let monitor = state()[0].rectangle.expect("bspwm reports monitor rectangles");
+        let wm = Bspwm::new();
+        wm.reserve_top(monitor, 31).unwrap();
+        assert_eq!(state()[0].top_padding, 31);
+        wm.reserve_top(monitor, 26).unwrap();
+        assert_eq!(state()[0].top_padding, 26);
     }
 }

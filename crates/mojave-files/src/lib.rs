@@ -18,7 +18,8 @@ use mojave_ui::{Ctx, Icon, IconView, format, icons};
 
 use model::{Column, Count, Entry};
 
-pub const APP: AppSpec = AppSpec { id: "org.mojave.Files", title: "Files", width: 900, height: 580 };
+pub const APP: AppSpec =
+    AppSpec { name: "mojave-files", id: "org.mojave.Files", title: "Files", width: 900, height: 580 };
 
 const ATTRS: &str =
     "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,time::modified";

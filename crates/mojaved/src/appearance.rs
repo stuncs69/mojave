@@ -1,15 +1,19 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mojave_core::config::Config;
 use mojave_core::ipc::{AppearanceInfo, Event};
+use mojave_core::paths;
 use mojave_core::phase::{AppearanceMode, DaySchedule, PhaseState};
-use mojave_platform::Platform;
-use mojave_theme::Appearance;
+use mojave_core::system::Screen;
+use mojave_platform::{Platform, PlatformError};
+use mojave_theme::{Appearance, export};
 
 use crate::clock::Clock;
 use crate::daemon::Daemon;
+use crate::wallpaper;
 
 const REAL_TICK: Duration = Duration::from_secs(30);
 const FAST_TICK: Duration = Duration::from_millis(250);
@@ -18,7 +22,6 @@ const EVENT_STEP: f32 = 0.02;
 
 const RENDER_STEP: f32 = 0.05;
 const RENDER_INTERVAL: Duration = Duration::from_secs(60);
-const DEFAULT_SIZE: (u32, u32) = (1920, 1080);
 
 pub fn compute(config: &Config, clock: &Clock) -> AppearanceInfo {
     compute_at(config, clock.now(), clock.scale())
@@ -54,20 +57,25 @@ fn noticeable(old: &AppearanceInfo, new: &AppearanceInfo) -> bool {
 pub async fn task(daemon: Arc<Daemon>) {
     let mut last: Option<AppearanceInfo> = None;
     let mut desktop = (daemon.platform.name == "freebsd").then(Desktop::default);
+    let screen_changed = Arc::new(AtomicBool::new(true));
+    if desktop.is_some() {
+        watch_screen(&daemon, &screen_changed);
+    }
     loop {
-        let (info, wallpaper) = {
+        let (info, wallpaper, config) = {
             let st = daemon.lock();
             let a = &st.config.appearance;
             let wallpaper =
                 if a.adaptive_wallpaper { Wallpaper::Adaptive } else { Wallpaper::Static(a.wallpaper.clone()) };
-            (compute(&st.config, &st.clock), wallpaper)
+            (compute(&st.config, &st.clock), wallpaper, desktop.is_some().then(|| st.config.clone()))
         };
         if last.as_ref().is_none_or(|l| noticeable(l, &info)) {
             daemon.hub.broadcast(Event::Appearance(info.clone()));
             last = Some(info.clone());
         }
-        if let Some(desktop) = desktop.as_mut() {
-            desktop.update(&daemon.platform, &info, wallpaper).await;
+        if let (Some(desktop), Some(config)) = (desktop.as_mut(), config) {
+            let changed = screen_changed.swap(false, Ordering::Relaxed);
+            desktop.update(&daemon.platform, &info, wallpaper, config, changed).await;
         }
         let tick = if info.time_scale > 1.0 { FAST_TICK } else { REAL_TICK };
         tokio::select! {
@@ -77,6 +85,25 @@ pub async fn task(daemon: Arc<Daemon>) {
     }
 }
 
+fn watch_screen(daemon: &Arc<Daemon>, changed: &Arc<AtomicBool>) {
+    let (daemon, changed) = (daemon.clone(), changed.clone());
+    let spawned = std::thread::Builder::new().name("screen-watch".into()).spawn(move || {
+        let platform = daemon.platform.clone();
+        let result = platform.display.watch_screen(&mut || {
+            changed.store(true, Ordering::Relaxed);
+            daemon.appearance_wake.notify_one();
+        });
+        match result {
+            Ok(()) | Err(PlatformError::Unsupported(_)) => {}
+            Err(e) => eprintln!("mojaved: watching the screen for changes: {e}"),
+        }
+    });
+    if let Err(e) = spawned {
+        eprintln!("mojaved: cannot watch the screen for changes: {e}");
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 enum Wallpaper {
     Adaptive,
     Static(Option<PathBuf>),
@@ -85,7 +112,9 @@ enum Wallpaper {
 #[derive(Default)]
 struct Desktop {
     rendered: Option<(AppearanceInfo, Instant)>,
-    static_path: Option<PathBuf>,
+    shown: Option<(Wallpaper, Screen)>,
+    screen: Option<Screen>,
+    xterm: Option<String>,
 }
 
 impl Desktop {
@@ -99,76 +128,118 @@ impl Desktop {
         }
     }
 
-    async fn update(&mut self, platform: &Platform, info: &AppearanceInfo, wallpaper: Wallpaper) {
+    fn wallpaper_due(&self, wanted: &Wallpaper, screen: &Screen, look_due: bool) -> bool {
+        let same = self.shown.as_ref().is_some_and(|(w, s)| w == wanted && s == screen);
+        match wanted {
+            Wallpaper::Adaptive => look_due || !same,
+            Wallpaper::Static(Some(_)) => !same,
+            Wallpaper::Static(None) => false,
+        }
+    }
+
+    async fn update(
+        &mut self,
+        platform: &Platform,
+        info: &AppearanceInfo,
+        wallpaper: Wallpaper,
+        config: Config,
+        screen_changed: bool,
+    ) {
+        if screen_changed || self.screen.is_none() {
+            let p = platform.clone();
+            self.screen = match tokio::task::spawn_blocking(move || p.display.screen()).await {
+                Ok(Ok(screen)) => Some(screen),
+                Ok(Err(e)) => {
+                    if screen_changed {
+                        eprintln!("mojaved: reading the screen layout: {e}");
+                    }
+                    None
+                }
+                Err(_) => None,
+            };
+        }
         let now = Instant::now();
-        let look = self.due(info, now).then(|| Appearance::resolve(info.state, info.sun));
-        let job = match wallpaper {
-            Wallpaper::Adaptive => {
-                self.static_path = None;
-                look.map(|look| Job::Render(look, mojave_core::paths::cache_dir().join("wallpaper.png")))
-            }
-            Wallpaper::Static(Some(path)) if self.static_path.as_ref() != Some(&path) => {
-                self.static_path = Some(path.clone());
-                Some(Job::Set(path))
-            }
-            Wallpaper::Static(_) => None,
+        let look_due = self.due(info, now);
+        let job = match &self.screen {
+            Some(screen) if self.wallpaper_due(&wallpaper, screen, look_due) => Some((wallpaper, screen.clone())),
+            _ => None,
         };
-        if look.is_none() && job.is_none() {
+        if let Some((wanted, screen)) = &job {
+            self.shown = Some((wanted.clone(), screen.clone()));
+        }
+        if !look_due && job.is_none() {
             return;
         }
-        if look.is_some() {
+        if look_due {
             self.rendered = Some((info.clone(), now));
         }
+        let look = Appearance::resolve(info.state, info.sun);
+        let xterm = look_due
+            .then(|| export::xterm_defaults(&config, &look.tokens()))
+            .filter(|text| self.xterm.as_ref() != Some(text));
+        if let Some(text) = &xterm {
+            self.xterm = Some(text.clone());
+        }
         let platform = platform.clone();
-        let _ = tokio::task::spawn_blocking(move || push(&platform, look, job)).await;
+        let _ = tokio::task::spawn_blocking(move || push(&platform, look, look_due, job, xterm)).await;
     }
 }
 
-enum Job {
-    Render(Appearance, PathBuf),
-    Set(PathBuf),
-}
-
-fn push(platform: &Platform, look: Option<Appearance>, job: Option<Job>) {
-    if let Some(look) = look {
+fn push(platform: &Platform, look: Appearance, borders: bool, job: Option<(Wallpaper, Screen)>, xterm: Option<String>) {
+    if borders {
         let tokens = look.tokens();
         if let Err(e) = platform.wm.set_border_colors(&tokens.border.to_hex(), &tokens.accent.to_hex()) {
             eprintln!("mojaved: border colours: {e}");
         }
     }
-    match job {
-        Some(Job::Render(look, path)) => {
-            let (w, h) = wallpaper_size();
-            let tmp = path.with_extension("png.tmp");
-            let written = path
-                .parent()
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| mojave_theme::wallpaper::write_png(&look, w, h, &tmp))
-                .and_then(|()| std::fs::rename(&tmp, &path));
-            match written {
-                Ok(()) => set_wallpaper(platform, &path),
-                Err(e) => eprintln!("mojaved: wallpaper {}: {e}", path.display()),
-            }
+    if let Some(text) = xterm {
+        let path = paths::config_dir().join("app-defaults").join("XTerm");
+        if let Err(e) = write_if_changed(&path, &text) {
+            eprintln!("mojaved: terminal colours {}: {e}", path.display());
         }
-        Some(Job::Set(path)) => set_wallpaper(platform, &path),
-        None => {}
+    }
+    let result = match job {
+        Some((Wallpaper::Adaptive, screen)) => adaptive(platform, &look, &screen),
+        Some((Wallpaper::Static(Some(path)), screen)) => picture(platform, &look, &path, &screen),
+        Some((Wallpaper::Static(None), _)) | None => Ok(()),
+    };
+    if let Err(e) = result {
+        eprintln!("mojaved: wallpaper: {e}");
     }
 }
 
-fn set_wallpaper(platform: &Platform, path: &Path) {
-    if let Err(e) = platform.display.set_wallpaper(path) {
-        eprintln!("mojaved: set wallpaper {}: {e}", path.display());
+fn adaptive(platform: &Platform, look: &Appearance, screen: &Screen) -> Result<(), String> {
+    let image = wallpaper::adaptive(look, screen);
+    platform.display.set_root_image(image.width, image.height, &image.rgba).map_err(|e| e.to_string())?;
+    let cache = paths::cache_dir().join("wallpaper.png");
+    std::fs::create_dir_all(paths::cache_dir())
+        .and_then(|()| mojave_theme::wallpaper::save_png(&image.rgba, image.width, image.height, &cache))
+        .map_err(|e| format!("{}: {e}", cache.display()))
+}
+
+fn picture(platform: &Platform, look: &Appearance, path: &Path, screen: &Screen) -> Result<(), String> {
+    let shown = match wallpaper::read_png(path) {
+        Ok(Some(picture)) => {
+            let image = wallpaper::zoomed(&picture, screen, look.palette.bg);
+            platform.display.set_root_image(image.width, image.height, &image.rgba)
+        }
+        Ok(None) => platform.display.set_wallpaper(path),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    shown.map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
+    if std::fs::read_to_string(path).is_ok_and(|old| old == text) {
+        return Ok(());
     }
-}
-
-fn wallpaper_size() -> (u32, u32) {
-    std::env::var("MOJAVE_WALLPAPER_SIZE").ok().and_then(|s| parse_size(&s)).unwrap_or(DEFAULT_SIZE)
-}
-
-fn parse_size(s: &str) -> Option<(u32, u32)> {
-    let (w, h) = s.trim().split_once(['x', 'X'])?;
-    let (w, h) = (w.parse().ok()?, h.parse().ok()?);
-    ((1..=16384).contains(&w) && (1..=16384).contains(&h)).then_some((w, h))
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path)).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(test)]
@@ -226,9 +297,36 @@ mod tests {
     }
 
     #[test]
-    fn sizes() {
-        assert_eq!(parse_size("640x400"), Some((640, 400)));
-        assert_eq!(parse_size("0x400"), None);
-        assert_eq!(parse_size("wide"), None);
+    fn wallpaper_follows_selection_and_screen_changes() {
+        let mut d = Desktop::default();
+        let small = Screen::single(1920, 1080);
+        let vm = Screen::single(2358, 1280);
+        let photo = Wallpaper::Static(Some("/home/tim/photo.jpg".into()));
+        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, false), "nothing shown yet");
+        d.shown = Some((Wallpaper::Adaptive, small.clone()));
+        assert!(!d.wallpaper_due(&Wallpaper::Adaptive, &small, false));
+        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, true), "the sky moved on");
+        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &vm, false), "resolution changed");
+        assert!(d.wallpaper_due(&photo, &small, false), "a picture was chosen");
+        d.shown = Some((photo.clone(), small.clone()));
+        assert!(!d.wallpaper_due(&photo, &small, true), "pictures don't follow the phase");
+        assert!(d.wallpaper_due(&photo, &vm, false));
+        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, false), "back to adaptive");
+        assert!(!d.wallpaper_due(&Wallpaper::Static(None), &vm, true), "no picture set: leave the screen alone");
+    }
+
+    #[test]
+    fn terminal_defaults_are_written_only_when_they_change() {
+        let dir = std::env::temp_dir().join(format!("mojaved-xterm-{}", std::process::id()));
+        let path = dir.join("app-defaults").join("XTerm");
+        write_if_changed(&path, "XTerm*foreground: #ffffff\n").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        write_if_changed(&path, "XTerm*foreground: #ffffff\n").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
+        write_if_changed(&path, "XTerm*foreground: #000000\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "XTerm*foreground: #000000\n");
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
