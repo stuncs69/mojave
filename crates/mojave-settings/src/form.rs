@@ -97,7 +97,7 @@ pub fn scale(
         s.set_value(get(cfg));
         guard.set(false);
     });
-    let b = widgets::hbox(6);
+    let b = widgets::hstack(widgets::Gap::Md);
     b.append(&s);
     b.append(&value);
     b
@@ -170,9 +170,9 @@ pub fn text(
 }
 
 pub fn row(title: &str, control: &impl IsA<gtk::Widget>, caption: &str) -> gtk::Box {
-    let b = widgets::vbox(2);
+    let b = widgets::vstack(widgets::Gap::Xs);
     b.add_css_class("mj-row");
-    let line = widgets::hbox(12);
+    let line = widgets::hstack(widgets::Gap::Xl);
 
     line.set_vexpand(true);
     b.set_vexpand(false);
@@ -191,7 +191,7 @@ pub fn row(title: &str, control: &impl IsA<gtk::Widget>, caption: &str) -> gtk::
 
 pub fn page() -> (gtk::ScrolledWindow, gtk::Box) {
     let col = widgets::vbox(0);
-    col.add_css_class("mj-settings-page");
+    col.add_css_class("mj-page");
     let sw = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .hexpand(true)

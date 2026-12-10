@@ -55,7 +55,7 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     };
     let (sw, col) = form::page();
 
-    let head = widgets::hbox(8);
+    let head = widgets::hstack(widgets::Gap::Lg);
     let count = widgets::label("", &["mj-dim"]);
     count.set_hexpand(true);
     head.append(&count);
@@ -103,7 +103,7 @@ impl View {
     }
 
     fn row(self: &Rc<Self>, entry: Rc<AutostartEntry>) -> gtk::Box {
-        let controls = widgets::hbox(6);
+        let controls = widgets::hstack(widgets::Gap::Md);
         if entry.user && entry.system.is_none() {
             let remove = widgets::icon_button(Icon::Trash, &format!("Remove {}", entry.app.name));
             let (view, e) = (Rc::downgrade(self), entry.clone());
@@ -146,7 +146,7 @@ impl View {
 }
 
 fn app_row(app: &AppEntry) -> gtk::ListBoxRow {
-    let b = widgets::vbox(1);
+    let b = widgets::vstack(widgets::Gap::Xs);
     b.set_margin_top(4);
     b.set_margin_bottom(4);
     b.set_margin_start(6);
@@ -174,13 +174,13 @@ fn picker(ctx: &Ctx, view: &Rc<View>) -> gtk::MenuButton {
         .max_content_height(320)
         .child(&list)
         .build();
-    let content = widgets::vbox(6);
+    let content = widgets::vstack(widgets::Gap::Md);
     content.set_size_request(280, -1);
     content.append(&search);
     content.append(&scroll);
     let popover = gtk::Popover::builder().child(&content).build();
 
-    let label = widgets::hbox(6);
+    let label = widgets::hstack(widgets::Gap::Md);
     label.append(&IconView::new(Icon::Plus, 14).widget);
     label.append(&gtk::Label::new(Some("Add app")));
     let button = gtk::MenuButton::builder().child(&label).popover(&popover).build();

@@ -3,12 +3,22 @@ name = "mojave-theme"
 description = "Mojave Graphite colour system, phase blending and the adaptive wallpaper renderer"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license = "BSD-2-Clause AND MIT"
 
 [features]
 default = []
 png = ["dep:png"]
+images = ["png", "dep:image"]
 
 [dependencies]
 mojave-core.workspace = true
 png = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
+
+[[example]]
+name = "contact_sheet"
+required-features = ["png"]
+
+[[example]]
+name = "preview"
+required-features = ["png"]

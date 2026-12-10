@@ -18,7 +18,7 @@ use mojave_greet::backend::MockBackend;
 use mojave_greet::users::User;
 use mojave_platform::Platform;
 use mojave_platform::desktop_entry::SessionEntry;
-use mojave_ui::wallpaper::WallpaperView;
+use mojave_ui::wallpaper::{ViewSource, WallpaperView};
 use mojave_ui::widgets::vbox;
 use mojave_ui::{Ctx, Host, daemon, format, standalone};
 
@@ -283,7 +283,15 @@ fn build(app: &gtk::Application, opts: &Options) {
         .build();
 
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&WallpaperView::new(&ctx.theme).widget));
+    let wallpaper = WallpaperView::new(&ctx.theme, ViewSource::from_config(&ctx.config.get().wallpaper));
+    overlay.set_child(Some(&wallpaper.widget));
+    let shown = RefCell::new(ctx.config.get().wallpaper.clone());
+    ctx.config.connect_changed(move |cfg| {
+        if *shown.borrow() != cfg.wallpaper {
+            *shown.borrow_mut() = cfg.wallpaper.clone();
+            wallpaper.set_source(ViewSource::from_config(&cfg.wallpaper));
+        }
+    });
 
     let control = mojave_control::build(&ctx);
     let history = mojave_notify::history(&ctx);
@@ -334,11 +342,17 @@ fn build(app: &gtk::Application, opts: &Options) {
     overlay.add_overlay(&popups);
 
     let user = std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "user".into());
+    let looks = Rc::new(mojave_greet::appearance::Looks::new(
+        mojave_greet::appearance::Store::system_only(ctx.config.get().appearance.style),
+        ctx.clone(),
+        None,
+    ));
     let greeter = mojave_greet::build(
         &ctx,
+        looks,
         GreeterOptions {
             backend: Rc::new(MockBackend::new(vec![user.clone()], "mojave")),
-            users: vec![User { name: user, full_name: None }],
+            users: vec![User { name: user, full_name: None, uid: 0 }],
             sessions: vec![SessionEntry {
                 id: "mojave".into(),
                 name: "Mojave".into(),
@@ -348,6 +362,7 @@ fn build(app: &gtk::Application, opts: &Options) {
             state_path: None,
             hint: Some("Preview: password is “mojave”.".into()),
             notice: None,
+            initial_user: 0,
         },
     );
     let greeter_layer = gtk::Revealer::builder()

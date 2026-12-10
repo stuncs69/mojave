@@ -9,8 +9,9 @@ use serde::{Deserialize, Serialize};
 use crate::phase::AppearanceMode;
 use crate::style::UiStyle;
 use crate::system::Resolution;
+use crate::wallpaper::{SceneId, WallpaperConfig, WallpaperSource};
 
-pub const CONFIG_VERSION: u32 = 3;
+pub const CONFIG_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -18,6 +19,7 @@ pub struct Config {
     #[serde(default)]
     pub version: u32,
     pub appearance: Appearance,
+    pub wallpaper: WallpaperConfig,
     pub tiling: Tiling,
     pub bar: Bar,
     pub notifications: Notifications,
@@ -33,6 +35,7 @@ impl Default for Config {
         Self {
             version: CONFIG_VERSION,
             appearance: Appearance::default(),
+            wallpaper: WallpaperConfig::default(),
             tiling: Tiling::default(),
             bar: Bar::default(),
             notifications: Notifications::default(),
@@ -58,8 +61,6 @@ pub struct Appearance {
     pub ui_font: String,
     pub mono_font: String,
     pub font_size: f32,
-    pub adaptive_wallpaper: bool,
-    pub wallpaper: Option<PathBuf>,
     pub animations: bool,
     pub renderer: Renderer,
 }
@@ -75,8 +76,6 @@ impl Default for Appearance {
             ui_font: DEFAULT_UI_FONT.into(),
             mono_font: "Iosevka".into(),
             font_size: 10.0,
-            adaptive_wallpaper: true,
-            wallpaper: None,
             animations: true,
             renderer: Renderer::Auto,
         }
@@ -540,7 +539,13 @@ impl From<io::Error> for ConfigError {
 
 impl Config {
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
-        let mut config: Self = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let table: toml::Table = toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+        let legacy = legacy_wallpaper(&table);
+        let mut config: Self =
+            toml::Value::Table(table).try_into().map_err(|e: toml::de::Error| ConfigError::Parse(e.to_string()))?;
+        if let Some(source) = legacy {
+            config.wallpaper.source = source;
+        }
         config.migrate();
         Ok(config)
     }
@@ -616,8 +621,7 @@ impl Config {
                 .ok_or_else(|| ConfigError::Key(format!("unknown key `{key}`")))?;
         }
         let table = cur.as_table_mut().expect("checked table");
-        let known = table.contains_key(*last)
-            || matches!(*last, "latitude" | "longitude" | "wallpaper") && path == ["appearance"];
+        let known = table.contains_key(*last) || matches!(*last, "latitude" | "longitude") && path == ["appearance"];
         if !known {
             return Err(ConfigError::Key(format!("unknown key `{key}`")));
         }
@@ -630,6 +634,20 @@ impl Config {
             .try_into()
             .map_err(|e: toml::de::Error| ConfigError::Key(format!("invalid value for `{key}`: {e}")))?;
         Ok(())
+    }
+}
+
+fn legacy_wallpaper(table: &toml::Table) -> Option<WallpaperSource> {
+    if table.contains_key("wallpaper") {
+        return None;
+    }
+    let a = table.get("appearance")?.as_table()?;
+    let adaptive = a.get("adaptive_wallpaper").and_then(toml::Value::as_bool);
+    let picture = a.get("wallpaper").and_then(toml::Value::as_str).filter(|p| p.starts_with('/')).map(PathBuf::from);
+    match (adaptive, picture) {
+        (Some(false), Some(path)) => Some(WallpaperSource::File(path)),
+        (Some(_), _) | (None, Some(_)) => Some(WallpaperSource::Scene(SceneId::FujiDawnLake)),
+        (None, None) => None,
     }
 }
 
@@ -731,7 +749,7 @@ mod tests {
     fn version_2_gains_the_switcher_unless_its_chord_is_taken() {
         let v2 = "version = 2\n\n[[keybindings]]\nchord = \"super + q\"\naction = { do = \"close\" }\n";
         let c = Config::from_toml(v2).unwrap();
-        assert_eq!(c.version, 3);
+        assert_eq!(c.version, CONFIG_VERSION);
         let actions: Vec<&Action> = c.keybindings.0.iter().map(|kb| &kb.action).collect();
         assert_eq!(actions, [&Action::Close, &Action::SwitchWindow]);
 
@@ -761,5 +779,50 @@ mod tests {
         assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
         assert!(Config::from_toml("[displays.outputs.X]\nmode = \"wide\"\n").is_err());
         assert!(Config::from_toml("[displays.outputs.X]\nmode = \"0x768\"\n").is_err());
+    }
+
+    #[test]
+    fn legacy_wallpaper_keys_become_the_wallpaper_section() {
+        let picture = Config::from_toml(
+            "version = 3\n[appearance]\nstyle = \"classic\"\nadaptive_wallpaper = false\nwallpaper = \"/home/tim/sea.jpg\"\n",
+        )
+        .unwrap();
+        assert_eq!(picture.wallpaper.source, WallpaperSource::File("/home/tim/sea.jpg".into()));
+        assert_eq!(picture.appearance.style, UiStyle::Classic);
+        assert!(!picture.to_toml().contains("adaptive_wallpaper"));
+
+        let adaptive = Config::from_toml("[appearance]\nadaptive_wallpaper = true\n").unwrap();
+        assert_eq!(adaptive.wallpaper.source, WallpaperSource::Scene(SceneId::FujiDawnLake));
+        let relative = Config::from_toml("[appearance]\nadaptive_wallpaper = false\nwallpaper = \"sea.jpg\"\n");
+        assert_eq!(relative.unwrap().wallpaper.source, WallpaperSource::default());
+
+        let current = "[appearance]\nadaptive_wallpaper = false\nwallpaper = \"/a.png\"\n\n\
+                       [wallpaper]\nsource = \"harbour-neon-skyline\"\n";
+        let c = Config::from_toml(current).unwrap();
+        assert_eq!(c.wallpaper.source, WallpaperSource::Scene(SceneId::HarbourNeonSkyline), "new section wins");
+        assert_eq!(Config::from_toml(&c.to_toml()).unwrap(), c);
+    }
+
+    #[test]
+    fn interface_style_and_wallpaper_are_independent() {
+        let mut c = Config::default();
+        c.wallpaper.source = WallpaperSource::Imported("0123456789abcdef".into());
+        c.wallpaper.scaling = crate::wallpaper::Scaling::Tile;
+        c.wallpaper.animate = false;
+        let wallpaper = c.wallpaper.clone();
+        for style in UiStyle::ALL {
+            c.apply_style(style);
+            assert_eq!(c.wallpaper, wallpaper, "{style:?} changed the wallpaper");
+            c.set_key("appearance.style", style.id()).unwrap();
+            assert_eq!(c.wallpaper, wallpaper);
+        }
+
+        let (style, appearance) = (c.appearance.style, c.appearance.clone());
+        c.set_key("wallpaper.source", "cliff-village-sea").unwrap();
+        c.set_key("wallpaper.scaling", "fit").unwrap();
+        c.set_key("wallpaper.animate", "true").unwrap();
+        assert_eq!((c.appearance.style, &c.appearance), (style, &appearance), "wallpaper changed the interface");
+        assert!(c.set_key("wallpaper.source", "aurora").is_err());
+        assert!(c.set_key("wallpaper.scaling", "zoom").is_err());
     }
 }

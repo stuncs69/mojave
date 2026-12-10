@@ -6,7 +6,9 @@ use gtk::prelude::*;
 use mojave_core::ipc::Event;
 use mojave_core::time::LocalTime;
 use mojave_platform::clock::{from_unix, unix_now};
-use mojave_ui::widgets::{button, caption, empty_state, hbox, label, section, spacer, toolbar, vbox};
+use mojave_ui::widgets::{
+    Gap, animate_revealer, button, caption, empty_state, header, hstack, label, section, spacer, vbox,
+};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use crate::{Ages, card};
@@ -19,7 +21,7 @@ pub fn history(ctx: &Ctx) -> gtk::Widget {
     root.set_hexpand(true);
     root.set_vexpand(true);
 
-    let bar = toolbar();
+    let bar = header();
     bar.append(&label("Notifications", &["mj-heading"]));
     let total = label("", &["mj-num", "mj-faint"]);
     bar.append(&total);
@@ -41,15 +43,13 @@ pub fn history(ctx: &Ctx) -> gtk::Widget {
     bar.append(&clear);
     root.append(&bar);
 
-    let banner_row = hbox(6);
+    let banner_row = hstack(Gap::Md);
     banner_row.add_css_class("mj-notify-banner");
     banner_row.append(&IconView::new(Icon::BellOff, 12).widget);
     banner_row.append(&caption("Do not disturb: only critical notifications pop up."));
-    let banner = gtk::Revealer::builder()
-        .transition_type(gtk::RevealerTransitionType::SlideDown)
-        .transition_duration(120)
-        .child(&banner_row)
-        .build();
+    let banner =
+        gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).child(&banner_row).build();
+    animate_revealer(&banner);
     root.append(&banner);
 
     let list = vbox(0);

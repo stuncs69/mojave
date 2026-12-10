@@ -3,9 +3,8 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
-use mojave_core::UiStyle;
 use mojave_core::system::WindowInfo;
-use mojave_ui::widgets::{caption, current_style, empty_state, follow_style, hbox, label, spacer, vbox};
+use mojave_ui::widgets::{Gap, caption, current_style, empty_state, follow_style, hstack, label, spacer, vbox};
 use mojave_ui::{Ctx, Icon};
 
 use crate::windows::{self, FocusFn};
@@ -13,25 +12,6 @@ use crate::windows::{self, FocusFn};
 const WIDTH: i32 = 520;
 const ICON_SIZE: i32 = 20;
 const RELEASE_POLL: std::time::Duration = std::time::Duration::from_millis(50);
-
-const CSS: &str = "
-.mj-switcher { padding: 6px; }
-.mj-switcher list { background: transparent; }
-.mj-switcher row { padding: 6px 10px; border-radius: 6px; }
-.mj-switcher row:selected { background-color: @mj_accent; color: @mj_accent_fg; }
-.mj-switcher row:selected .mj-caption { color: @mj_accent_fg; }
-";
-
-fn install_css() {
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    let Some(display) = gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
 
 pub fn order(windows: &[WindowInfo]) -> Vec<WindowInfo> {
     let mut v = windows.to_vec();
@@ -58,7 +38,6 @@ pub struct Switcher {
 
 impl Switcher {
     pub fn new(ctx: &Ctx, bar: &gtk::Widget, focus: FocusFn) -> Rc<Switcher> {
-        install_css();
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).build();
         list.set_activate_on_single_click(true);
         let scroller = gtk::ScrolledWindow::builder()
@@ -196,13 +175,13 @@ impl Switcher {
             self.list.append(&row);
             return;
         }
-        let console = current_style() == UiStyle::Console;
+        let console = current_style().metrics().text_first;
         for w in windows {
-            let line = hbox(10);
+            let line = hstack(Gap::Xl);
             if !console {
                 line.append(&windows::icon(&w.class, ICON_SIZE));
             }
-            let text = if console { hbox(8) } else { vbox(0) };
+            let text = if console { hstack(Gap::Lg) } else { vbox(0) };
             text.set_hexpand(true);
             let title = label(&w.title, &[]);
             title.set_xalign(0.0);
@@ -278,17 +257,18 @@ impl Switcher {
 }
 
 fn head() -> gtk::Box {
-    let head = hbox(8);
+    let head = hstack(Gap::Lg);
     head.add_css_class("mj-switcher-head");
+    head.add_css_class("mj-header");
     head.append(&label("Switch window", &["mj-heading"]));
     head.append(&spacer());
     let keys = caption("tab next  enter focus  esc close");
     head.append(&keys);
     let keys = keys.downgrade();
     follow_style(&head, move |head, style| {
-        head.set_visible(matches!(style, UiStyle::Classic | UiStyle::Console));
+        head.set_visible(style.metrics().surface.banded());
         if let Some(k) = keys.upgrade() {
-            k.set_visible(style == UiStyle::Console);
+            k.set_visible(style.metrics().text_first);
         }
     });
     head

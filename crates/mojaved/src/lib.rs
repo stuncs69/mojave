@@ -6,11 +6,13 @@ mod daemon;
 #[cfg(feature = "dbus")]
 mod dbus;
 mod devd;
+mod engine;
 mod hardware;
 mod hub;
 mod lock;
 mod mpris;
 mod power;
+mod publish;
 #[cfg(feature = "dbus")]
 mod screensaver;
 mod server;
@@ -68,6 +70,7 @@ pub async fn run(options: Options, mut control: mpsc::Receiver<Control>) -> io::
         tokio::spawn(power::battery(daemon.clone())),
         tokio::spawn(power::idle(daemon.clone())),
         tokio::spawn(hardware::task(daemon.clone())),
+        tokio::spawn(publish::task(daemon.clone())),
     ];
     #[cfg(feature = "dbus")]
     tasks.extend([

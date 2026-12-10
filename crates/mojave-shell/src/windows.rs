@@ -4,29 +4,13 @@ use std::rc::Rc;
 use gtk::gdk;
 use gtk::prelude::*;
 use mojave_core::system::WindowInfo;
-use mojave_ui::widgets::{hbox, label};
+use mojave_ui::widgets::{Gap, hbox, hstack, label};
 use mojave_ui::{Icon, IconView};
 
 pub type FocusFn = Rc<dyn Fn(u64)>;
 
 const ICON_SIZE: i32 = 14;
 const TITLED: usize = 4;
-
-const CSS: &str = "
-window.mojave .mj-statusbar button.mj-win { min-height: 20px; padding: 0 6px; color: @mj_fg_muted; }
-window.mojave .mj-statusbar button.mj-win.focused { color: @mj_fg; box-shadow: inset 0 -2px @mj_accent; }
-";
-
-fn install_css() {
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    let Some(display) = gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
 
 pub fn icon(class: &str, size: i32) -> gtk::Widget {
     let lower = class.to_ascii_lowercase();
@@ -63,8 +47,7 @@ pub struct WindowList {
 
 impl WindowList {
     pub fn new(focus: FocusFn) -> Rc<WindowList> {
-        install_css();
-        let widget = hbox(2);
+        let widget = hstack(Gap::Xs);
         widget.set_valign(gtk::Align::Center);
         widget.add_css_class("mj-windows");
         Rc::new(WindowList { widget, entries: RefCell::default(), text_only: Cell::new(false), focus })

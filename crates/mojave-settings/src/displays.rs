@@ -54,22 +54,18 @@ fn weak_fn<A>(page: &Rc<Page>, f: impl Fn(&Rc<Page>, A) + 'static) -> impl Fn(A)
 pub fn page(ctx: &Ctx) -> gtk::Widget {
     let (sw, col) = form::page();
 
-    let banner_text = widgets::label("", &[]);
-    banner_text.set_hexpand(true);
-    banner_text.set_xalign(0.0);
-    banner_text.set_wrap(true);
-    let keep = widgets::button(Some(Icon::Check), "Keep");
-    keep.add_css_class("mj-primary");
-    let revert = widgets::button(None, "Revert");
-    let line = widgets::hbox(8);
-    line.add_css_class("mj-row");
-    line.append(&banner_text);
-    line.append(&revert);
-    line.append(&keep);
-    let banner = widgets::vbox(0);
+    let dialog = widgets::Dialog::new(
+        widgets::DialogLayout::Inline,
+        "Keep these display settings?",
+        Some(""),
+        "Revert",
+        "Keep",
+        false,
+    );
+    let (keep, revert, banner_text) = (dialog.confirm.clone(), dialog.cancel.clone(), dialog.body.clone());
+    let banner = dialog.widget.clone();
     banner.add_css_class("mj-card");
-    banner.set_margin_top(8);
-    banner.append(&line);
+    widgets::follow_style(&banner, |b, s| b.set_margin_top(widgets::Gap::Lg.px(s)));
     banner.set_visible(false);
     col.append(&banner);
 
@@ -330,7 +326,7 @@ impl Page {
     }
 
     fn update_banner(&self) {
-        self.banner_text.set_text(&format!("Keep these display settings? Reverting in {} s.", self.remaining.get()));
+        self.banner_text.set_text(&format!("Reverting in {} s.", self.remaining.get()));
     }
 
     fn finish(&self) -> Option<Displays> {

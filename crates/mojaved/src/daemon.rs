@@ -293,7 +293,7 @@ impl Daemon {
         prune(st);
         let dnd_changed = st.store.do_not_disturb != n.do_not_disturb;
         st.store.do_not_disturb = n.do_not_disturb;
-        let appearance_changed = st.config.appearance != config.appearance;
+        let appearance_changed = st.config.appearance != config.appearance || st.config.wallpaper != config.wallpaper;
         let hardware_changed = st.config.displays != config.displays
             || st.config.tiling.workspaces != config.tiling.workspaces
             || st.config.input != config.input;

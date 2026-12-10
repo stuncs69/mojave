@@ -1,37 +1,13 @@
-.mj-notification:not(.compact) {
-  margin: 0 10px 18px 10px;
-  padding: 14px 16px;
-  border: none;
-  border-radius: 14px;
-  background-color: @mj_elevated;
-  box-shadow: 0 10px 28px -12px alpha(black, 0.45), 0 1px 3px alpha(black, 0.08);
-}
-.mj-notification.critical:not(.compact) { box-shadow: inset 0 0 0 2px @mj_accent, 0 10px 28px -12px alpha(black, 0.45); }
-.mj-notify-popups { margin-top: 4px; }
-window.mojave .mj-notify-actions { margin-top: 8px; }
-window.mojave .mj-notify-actions button {
-  min-height: 32px;
-  margin-right: 2px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 999px;
-  background-color: @mj_sunken;
-  transition: background-color 180ms ease-out;
-}
-window.mojave .mj-notify-actions button:hover { background-color: @mj_hover; }
-
-.mj-notify-history > .mj-toolbar { min-height: 44px; padding: 0 8px 0 16px; border: none; background: none; }
-.mj-notify-history .mj-section { margin: 10px 16px 4px 16px; }
+.mj-notification:not(.compact) { margin: 0 $sp_xl $sp_xxl $sp_xl; padding: $sp_xl $sp_xxl; }
+.mj-notification.critical:not(.compact) { box-shadow: inset 0 0 0 2px @mj_accent, $box_float; }
+.mj-notify-popups { margin-top: $sp_sm; }
+window.mojave .mj-notify-actions { margin-top: $sp_md; }
 .mj-notification.compact {
-  margin: 0 8px 2px 8px;
-  padding: 10px 12px;
+  margin: 0 $sp_lg 2px $sp_lg;
+  padding: $sp_lg $sp_xl;
   border: none;
-  border-radius: 10px;
+  border-radius: $r_control;
 }
 .mj-notification.compact:hover { background-color: @mj_hover; }
 .mj-notification.compact.unseen { background-color: @mj_accent_soft; box-shadow: none; }
-.mj-notify-banner { margin: 0 8px 6px 8px; padding: 8px 12px; border: none; border-radius: 10px; }
-
-.mj-osd { padding: 6px 10px; }
-.mj-osd levelbar trough { min-height: 8px; border-radius: 999px; background-color: @mj_sunken; }
-.mj-osd levelbar block.filled { border-radius: 999px; background-color: @mj_accent; }
+.mj-notify-banner { margin: 0 $sp_lg $sp_md $sp_lg; padding: $sp_md $sp_xl; border: none; border-radius: $r_control; }

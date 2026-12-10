@@ -7,11 +7,12 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use mojave_core::unlock::{self, UnlockResponse};
+use mojave_ui::wallpaper::{ViewSource, WallpaperView};
 use mojave_ui::widgets::{hbox, label, spacer, vbox};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use crate::users::User;
-use crate::widgets::{self, Card, Clock, Field, LEAVE, Message};
+use crate::widgets::{self, Card, Clock, Field, LEAVE, Message, Who};
 
 const VERIFY_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -214,27 +215,20 @@ fn chip(icon: Icon, text: &gtk::Label) -> gtk::Box {
     chip
 }
 
+fn wallpaper(ctx: &Ctx) -> WallpaperView {
+    WallpaperView::new(&ctx.theme, ViewSource::from_config(&ctx.config.get().wallpaper))
+}
+
 pub fn cover(ctx: &Ctx) -> gtk::Widget {
-    widgets::backdrop(ctx).upcast()
+    widgets::backdrop(ctx, &wallpaper(ctx)).upcast()
 }
 
 pub fn build(ctx: &Ctx, verifier: Rc<dyn Verifier>, user: &User) -> LockScreen {
-    let overlay = widgets::backdrop(ctx);
+    let overlay = widgets::backdrop(ctx, &wallpaper(ctx));
     let time = Clock::new(ctx).root;
 
-    let avatar = widgets::avatar();
-    avatar.set_text(&widgets::initial(user.display_name()));
-    avatar.set_margin_bottom(8);
-    let name = widgets::name_label();
-    name.set_text(user.display_name());
-    let who = vbox(4);
-    who.append(&avatar);
-    who.append(&name);
-    if user.full_name.is_some() {
-        let login = label(&user.name, &["mj-caption"]);
-        widgets::align_start_in_console(&login);
-        who.append(&login);
-    }
+    let who = Who::new();
+    who.show(user);
 
     let field = Field::new("Unlock");
     let message = Message::new();
@@ -246,13 +240,13 @@ pub fn build(ctx: &Ctx, verifier: Rc<dyn Verifier>, user: &User) -> LockScreen {
         Card::new(format!("Unlock {host}"), format!("{host} locked"))
     };
     card.root.set_valign(gtk::Align::Start);
-    card.body.append(&who);
+    card.body.append(&who.root);
     card.entry.append(&field.root);
     card.body.append(&card.entry);
     card.body.append(&message.root);
     card.body.append(&caps);
     card.body.append(&layout_row);
-    card.body.append(&widgets::keys(&[("enter", "unlock"), ("esc", "clear")]));
+    card.body.append(&widgets::keys(&[("Enter", "unlock"), ("Esc", "clear")]));
     let row = hbox(0);
     row.append(&spacer());
     row.append(&card.root);

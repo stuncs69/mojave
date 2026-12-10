@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 mojave-core.workspace = true
-mojave-theme.workspace = true
+mojave-theme = { workspace = true, features = ["images"] }
 mojave-platform.workspace = true
 gtk.workspace = true
 async-channel.workspace = true

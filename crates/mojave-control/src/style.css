@@ -1,0 +1,18 @@
+.mj-control-footer {
+  background-color: @mj_surface;
+  border-top: $bd_divider solid @mj_border;
+}
+.mj-control-actions { min-height: $h_toolbar; padding: 0 $sp_md 0 $sp_lg; }
+.mj-control-error {
+  padding: $sp_sm $sp_sm $sp_sm $sp_lg;
+  border: $bd_card solid @mj_accent;
+  border-radius: $r_card;
+  background-color: @mj_sunken;
+}
+.mj-control-error .mj-warn { color: @mj_accent; }
+window.mojave button.mj-control-disclosure { min-height: $h_compact; padding: 0 $sp_sm 0 $sp_xs; }
+.mj-control-nets { padding: $sp_xs; box-shadow: $bevel_sunken; }
+.mj-control-nets > row { min-height: $h_list; padding: 0 $sp_lg; border-radius: $r_control; }
+.mj-control-nets .mj-check { color: @mj_accent; }
+window.mojave .mj-control-nets button.mj-icon-button { min-width: $h_compact; min-height: $h_compact; }
+.mj-control-keys { padding: $sp_xs $sp_lg $sp_md $sp_lg; color: @mj_fg_dim; }

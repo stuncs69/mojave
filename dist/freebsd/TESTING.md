@@ -19,7 +19,7 @@ Write down the machine, the FreeBSD version, and the result of every step.
 
 ## 1. Install
 
-1. Install FreeBSD 14.2 or newer and create a user. VM: add `xf86-video-vmware`
+1. Install FreeBSD 15.1 or newer and create a user. VM: add `xf86-video-vmware`
    (VMware) or nothing (scfb/vesa). Laptop: `pkg install drm-kmod`, then
    `sysrc kld_list+=i915kms` (Intel) or `amdgpu` (AMD), and reboot.
 2. `cargo build --release`, then
@@ -222,17 +222,22 @@ doesn't need them).
 
 1. After login: `xprop -root _XROOTPMAP_ID` names a pixmap, and
    `file ~/.cache/mojave/wallpaper.png` reports the screen size
-   (`xrandr --current | head -1`). No `mojaved: wallpaper` or `xwallpaper`
-   errors in session.log. doctor's "wallpaper:" line is PASS.
+   (`xrandr --current | head -1`). No `mojaved: wallpaper` errors in
+   session.log. doctor's "wallpaper:" line is PASS and names the scene.
 2. `mojavectl phase set night`, then `dawn`, `daylight`, `dusk`. Expect: the
-   wallpaper changes within a few seconds each time. `mojavectl phase set adaptive`.
-3. Settings › Appearance: turn the adaptive wallpaper off and pick a PNG.
-   Expect: it fills every monitor (cropped, not stretched). Pick a JPEG: it is
-   shown through xwallpaper. Pick a GIF: session.log says it isn't PNG or
-   JPEG, doctor FAILs with the same. Turn the adaptive wallpaper back on: it
-   returns at once.
+   wallpaper changes within a few seconds each time, and the scene changes as a
+   place, not as a tint (section 23). `mojavectl phase set adaptive`.
+3. `mojavectl config set wallpaper.source harbour-neon-skyline`. Expect: the
+   root window shows the harbour within about a second.
 4. `pkill -x mojaved; bspc wm -r` three times quickly. Expect: no
-   `.wallpaper.png.*.tmp` files left in ~/.cache/mojave.
+   `.wallpaper.png.*.tmp` files left in ~/.cache/mojave, and `xprop -root`
+   still names exactly one pixmap, and the X server's pixmap memory stays flat
+   (`pkg install xrestop`; `xrestop -b -m 1 | grep -i pixmap`).
+5. Old configs: put `adaptive_wallpaper = false` and
+   `wallpaper = "/home/USER/Pictures/x.jpg"` under `[appearance]` in
+   config.toml, then `bspc wm -r`. Expect: the picture is shown, it is copied
+   into `~/.local/share/mojave/wallpapers/`, and config.toml now has
+   `[wallpaper] source = "imported:<16 hex>"` and no `adaptive_wallpaper`.
 
 ## 17. Monitor geometry and hotplug
 
@@ -297,3 +302,130 @@ For each of modern, classic, soft and console
    rules.
 3. Start a second bar: `mojave-shell & sleep 3; mojavectl doctor`. Expect: the
    second copy exits at once (single instance); doctor reports no duplicate.
+
+Sections 22 to 27 cover the shared appearance between greeter, desktop and
+lock screen, and the adaptive wallpapers. Take screenshots with
+`import -window root` (ImageMagick) or the Print key and keep them with the
+results.
+
+## 22. Login appearance continuity
+
+1. As USER, Settings › Appearance › Interface: pick Console. Log out.
+   Expect: the greeter is Console too: monospace, left-aligned `login:` and
+   `password:` lines, a key hint row (`F10 power`, `Enter log in`, plus
+   `F1 session` / `F2 user` when there is a choice), no avatar, icons or
+   spinner, square corners, the same wallpaper scene and the same phase
+   palette as the desktop had. Repeat with Classic (title bar, raised buttons,
+   sunken field, no animation), Soft (rounded, roomy) and Modern (compact).
+2. `ls -ln /var/db/mojave/profiles`. Expect: the directory is
+   `root:_mojave 0750`, and `<uid>.toml` (plus `<uid>.png` only when an imported
+   image is the wallpaper) is `root:_mojave 0640`. The toml has style, mode,
+   fonts, whole-degree latitude/longitude, wallpaper and outputs, and no paths.
+3. Reboot. Expect: before anyone types, the greeter already shows the last
+   user's style, wallpaper and phase palette (last user wins; with exactly one
+   stored profile that one; otherwise the `style` from login.toml).
+4. With a second user whose style differs: pick them in the greeter (`F2` in
+   Console, the user switcher otherwise). Expect: style, palette, fonts and
+   wallpaper switch at once; the display mode doesn't change.
+5. `rm /var/db/mojave/profiles/*; service mojave_login restart`. Expect: the
+   greeter falls back to login.toml's `style` and the Fuji Dawn Lake scene.
+6. Tampering: as USER put `ui_font = "x\"; } * { color: red"` in
+   config.toml and log out. Expect: the greeter uses the default font, the
+   stored profile has the default font, login.log has no CSS errors. As USER,
+   `ln -s /etc/master.passwd ~/.local/share/mojave/wallpapers/x.png` and pick
+   it: nothing outside the session is read; the greeter shows a scene.
+7. `super + Escape`. Expect: the lock screen uses the same style, wallpaper
+   (animated when animation is on), clock and fonts as the greeter and desktop.
+8. Log in, log out, lock and unlock while watching for flashes: no frame of a
+   different style, palette or wallpaper between greeter, desktop and lock.
+
+## 23. Adaptive wallpapers and phases
+
+Reference: `cargo run -p mojave-theme --release --features png --example contact_sheet`
+writes target/headless/wallpaper-contact-sheet.png (rows: Fuji, Harbour,
+Redwood, Cliff; columns: Dawn, Daylight, Dusk, Night).
+
+For each scene (`mojavectl config set wallpaper.source SLUG` with
+`fuji-dawn-lake`, `harbour-neon-skyline`, `redwood-forest-light`,
+`cliff-village-sea`) run `mojavectl phase set` dawn, daylight, dusk, night:
+
+1. The composition never moves (same mountain, skyline, trunks or cliff in
+   every phase); only light, sky, reflections and what is lit change.
+2. Fuji: sun at dawn, clear blue sky at daylight, low sun and warm horizon at
+   dusk, stars, moon and a moon path on the lake at night; cranes, boat,
+   ripples and reeds move.
+3. Harbour: at daylight facades, unlit windows and a blue sky (not a brighter
+   night); windows and neon come on at dusk; the neon night of the original at
+   night; ferry, bridge traffic and ripples move.
+4. Redwood: low warm shafts and mist at dawn, green daylight, amber dusk,
+   dark trunks with a thin moonlit rim and a few fireflies at night.
+5. Cliff: warm-lit walls at dawn, bright village at daylight, golden walls at
+   dusk, lit windows, stars and a moon path at night; boats, gulls (not at
+   night), clouds and windmill sails move.
+6. Adaptive mode across a phase boundary (`mojavectl config set
+   appearance.transition_minutes 40`, wait at a boundary or use the time-lapse
+   in Settings): the wallpaper blends, nothing jumps or flickers.
+7. Switch appearance.style through all four while a scene is shown and take a
+   root screenshot each time at the same phase with animation off. Expect:
+   identical images.
+8. Disconnect the network and reboot: all four wallpapers still work.
+
+## 24. Imported wallpapers
+
+1. Settings › Appearance › Wallpaper › Import image…: import a PNG, a JPEG
+   and a WebP. Expect: each appears in the imported list with its file name and
+   a thumbnail, and becomes the wallpaper on every monitor.
+2. Delete or move the original files and log out and in. Expect: the
+   wallpaper is unchanged (copies live in ~/.local/share/mojave/wallpapers).
+3. Scaling: Fill (covers, cropped, proportions kept), Fit (whole image,
+   proportions kept, dark bars), Stretch, Center (1:1), Tile (1:1 repeated).
+4. With an imported image: change the phase and the interface style. Expect:
+   the image pixels never change (no tint, dimming, ASCII effect); only the
+   bar and windows follow the phase.
+5. Try to import a text file renamed to .png, a truncated JPEG and a 20000 px
+   wide PNG. Expect: a clear error in Settings, nothing added.
+6. `truncate -s 100 ~/.local/share/mojave/wallpapers/<id>.*` for the
+   selected image, then `bspc wm -r`. Expect: the default scene, one
+   `mojaved: wallpaper` line in session.log, and a doctor FAIL naming the file.
+7. Remove the selected image in Settings. Expect: the wallpaper falls back to
+   Fuji Dawn Lake and the file is gone.
+8. Log out. Expect: the greeter shows the image (from
+   /var/db/mojave/profiles/<uid>.png, at most 2560×1600). Turn off "Show on
+   login screen" and log out again: the greeter shows a scene and the png is gone.
+
+## 25. Wallpaper animation and load
+
+1. `top -P` with a scene animating at the default 5 fps. Expect: mojaved
+   averages a few percent of one core (older ThinkPad or VM: write the number
+   down), and Xorg stays low. Try 1 and 15 fps in Settings.
+2. Turn animation off. Expect: mojaved idles at 0%, and the wallpaper only
+   redraws on phase, selection, setting or screen size changes.
+3. Pick Classic. Expect: interface animations stop, the wallpaper keeps moving.
+4. Lock the screen, and on a laptop unplug the charger with "Pause on battery"
+   on. Expect: the animation pauses (mojaved near 0%) and resumes afterwards.
+5. With picom (`mojavectl generate picom --write`, the default session) and
+   without it (`pkill picom`): the wallpaper animates in both, without tearing
+   or black frames. Under VMware SVGA and scfb as well.
+6. Leave it running for an hour: mojaved's RSS (`ps -o rss -p $(pgrep -x mojaved)`)
+   stays flat; no files are written under ~/.cache/mojave while animating.
+
+## 26. Display modes before login
+
+1. Settings › Displays: pick a non-default resolution and Keep. Log out.
+   Expect: the greeter comes up in that resolution, and so does the session.
+2. Two monitors with a saved layout: the greeter uses it, with the password
+   field on the saved primary.
+3. Unplug the second monitor and log out: the greeter uses the remaining one
+   at a supported mode; nothing is switched off.
+4. VMware: switch between xf86-video-vmware and scfb or modesetting so the
+   output name changes (`Virtual1` ↔ `Virtual-1`). Expect: the saved mode still
+   applies. With a mode the new driver doesn't offer, its preferred mode is used.
+5. With `scale = 2` in login.toml: greeter, desktop and lock screen are all
+   scaled the same.
+
+## 27. Display names
+
+1. `pw usermod USER -c "User &"` (the pw(8) default). Expect: the greeter
+   shows the login name, not "User &".
+2. `pw usermod USER -c "Dr &"`: "Dr " followed by the login, first letter capitalised.
+   `-c "Ada Lovelace,Room 1,,"`: "Ada Lovelace".

@@ -6,10 +6,9 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use mojave_core::UiStyle;
 use mojave_core::system::ProcessInfo;
 use mojave_platform::Signal;
-use mojave_ui::widgets::{self, hbox, label, vbox};
+use mojave_ui::widgets::{self, Dialog, DialogLayout, Gap, hstack, label, vbox};
 use mojave_ui::{Ctx, Icon, format};
 
 const REFRESH: Duration = Duration::from_secs(3);
@@ -203,37 +202,20 @@ impl Processes {
         let search = gtk::SearchEntry::builder().placeholder_text("Filter by name, user or PID").hexpand(true).build();
         search.update_property(&[gtk::accessible::Property::Label("Filter processes")]);
 
-        let end_content = hbox(6);
-        end_content.append(&widgets::console_text("[", &["mj-bracket"]));
-        end_content.append(&mojave_ui::IconView::decorative(Icon::Close, 12).widget);
-        end_content.append(&gtk::Label::new(Some("End process")));
-        end_content.append(&widgets::console_text("]", &["mj-bracket"]));
-        widgets::follow_style(&end_content, |b, s| b.set_spacing(if s == UiStyle::Console { 0 } else { 6 }));
+        let (end_content, _) = widgets::action_content(Some(Icon::Close), "End process");
         let end = gtk::MenuButton::builder().child(&end_content).sensitive(false).build();
         end.set_tooltip_text(Some("Send SIGTERM to the selected process (Delete)"));
 
-        let confirm = label("", &["mj-heading"]);
-        confirm.set_max_width_chars(32);
-        confirm.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let hint = widgets::caption("Sends SIGTERM. Unsaved work in it may be lost.");
-        hint.set_max_width_chars(32);
-        let cancel = widgets::button(None, "Cancel");
-        cancel.add_css_class("flat");
-        let ok = widgets::button(None, "End process");
-        ok.add_css_class("mj-primary");
-        let buttons = hbox(6);
-        buttons.append(&widgets::spacer());
-        buttons.append(&cancel);
-        buttons.append(&ok);
-        let pop_box = vbox(6);
-        pop_box.set_margin_top(4);
-        pop_box.set_margin_bottom(4);
-        pop_box.set_margin_start(4);
-        pop_box.set_margin_end(4);
-        pop_box.append(&confirm);
-        pop_box.append(&hint);
-        pop_box.append(&buttons);
-        let popover = gtk::Popover::builder().child(&pop_box).build();
+        let dialog = Dialog::new(
+            DialogLayout::Stacked,
+            "",
+            Some("Sends SIGTERM. Unsaved work in it may be lost."),
+            "Cancel",
+            "End process",
+            true,
+        );
+        let (confirm, cancel, ok) = (dialog.title.clone(), dialog.cancel.clone(), dialog.confirm.clone());
+        let popover = gtk::Popover::builder().child(&dialog.widget).build();
         end.set_popover(Some(&popover));
 
         let bar = widgets::toolbar();
@@ -250,7 +232,7 @@ impl Processes {
         message.set_ellipsize(gtk::pango::EllipsizeMode::End);
         message.set_hexpand(true);
         let count = label("", &["mj-num"]);
-        let status = hbox(8);
+        let status = hstack(Gap::Lg);
         status.add_css_class("mj-statusline");
         status.append(&message);
         status.append(&count);

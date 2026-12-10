@@ -1,3 +1,6 @@
+@define-color mj_bevel_hi shade(@mj_surface, 1.6);
+@define-color mj_bevel_lo shade(@mj_surface, 0.7);
+
 window.mojave,
 window.mojave.background {
   background-color: @mj_bg;
@@ -8,58 +11,77 @@ window.mojave * {
   outline-color: @mj_accent;
   -gtk-icon-shadow: none;
   text-shadow: none;
+  $motion_off
 }
 
-window.mojave tooltip,
-window.mojave tooltip.background {
+tooltip,
+tooltip.background {
   background-color: @mj_elevated;
   color: @mj_fg;
-  border: 1px solid @mj_border_strong;
-  border-radius: 4px;
-  padding: 3px 7px;
-  box-shadow: none;
+  border: $bd_float solid @mj_border_strong;
+  border-radius: $r_control;
+  padding: $tt_pad_y $tt_pad_x;
+  box-shadow: $box_float;
 }
 
-.mj-title { font-weight: 600; font-size: 1.1em; }
-.mj-heading { font-weight: 600; }
-.mj-caption { font-size: 0.85em; color: @mj_fg_muted; }
-.mj-section { font-size: 0.85em; font-weight: 600; color: @mj_fg_muted; margin: 10px 0 4px 2px; }
-.mj-section:first-child { margin-top: 2px; }
+.mj-title { font-weight: $w_heading; font-size: $fs_title; letter-spacing: $tracking_title; }
+.mj-heading { font-weight: $w_heading; }
+.mj-caption { font-size: $fs_caption; color: @mj_fg_muted; }
+.mj-section {
+  margin: $sp_xl 0 $sp_sm $sp_xs;
+  font-size: $fs_caption;
+  font-weight: $w_heading;
+  color: @mj_fg_muted;
+}
+.mj-section:first-child { margin-top: $sp_xs; }
 .mj-dim { color: @mj_fg_muted; }
 .mj-faint { color: @mj_fg_dim; }
 .mj-accent-text { color: @mj_accent; }
-.mj-big { font-size: 1.6em; font-weight: 300; }
+.mj-error { color: @mj_accent; }
+.mj-big { font-size: $fs_big; font-weight: $w_display; }
 .mj-num { font-feature-settings: "tnum"; }
 
 .mj-surface { background-color: @mj_surface; }
-.mj-sunken { background-color: @mj_sunken; border-radius: 4px; }
+.mj-sunken {
+  background-color: @mj_sunken;
+  border-radius: $r_control;
+  box-shadow: $bevel_sunken;
+}
 .mj-card {
   background-color: @mj_surface;
-  border: 1px solid @mj_border;
-  border-radius: 5px;
+  border: $bd_card solid @mj_border;
+  border-radius: $r_card;
+  box-shadow: $box_card;
 }
+.mj-card.mj-pad { padding: $card_pad_y $card_pad_x; }
 .mj-panel {
   background-color: @mj_elevated;
-  border: 1px solid @mj_border_strong;
-  border-radius: 6px;
-  box-shadow: 0 6px 18px -4px @mj_shadow;
+  border: $bd_float solid @mj_border_strong;
+  border-radius: $r_panel;
+  box-shadow: $box_float;
 }
 .mj-toolbar {
-  min-height: 30px;
-  padding: 0 6px;
+  min-height: $h_toolbar;
+  padding: 0 $sp_lg;
   background-color: @mj_surface;
-  border-bottom: 1px solid @mj_border;
+  border-bottom: $bd_divider solid @mj_border;
+  box-shadow: $bevel_raised;
+}
+.mj-header {
+  min-height: $h_header;
+  padding: 0 $sp_lg;
 }
 .mj-sidebar {
   background-color: @mj_sunken;
-  border-right: 1px solid @mj_border;
+  border-right: $bd_divider solid @mj_border;
 }
 .mj-statusline {
-  min-height: 22px;
-  padding: 0 8px;
+  min-height: $h_status;
+  padding: 0 $sp_xl;
   background-color: @mj_surface;
-  border-top: 1px solid @mj_border;
-  font-size: 0.9em;
+  border-top: $bd_divider solid @mj_border;
+  box-shadow: $bevel_raised;
+  font-size: $fs_caption;
   color: @mj_fg_muted;
 }
 .mj-scrim { background-color: @mj_scrim; }
@@ -67,50 +89,61 @@ window.mojave tooltip.background {
 separator { background-color: @mj_border; min-width: 1px; min-height: 1px; }
 
 window.mojave button {
-  min-height: 24px;
-  min-width: 16px;
-  padding: 0 8px;
-  border-radius: 4px;
-  border: 1px solid @mj_border;
+  min-height: $h_control;
+  padding: 0 $pad_control;
+  border-radius: $r_control;
+  border: $bd_control solid @mj_border;
   background-color: @mj_surface;
   background-image: none;
   color: @mj_fg;
-  box-shadow: none;
-  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+  box-shadow: $bevel_raised;
+  $transition
 }
 window.mojave button:hover { background-color: @mj_hover; border-color: @mj_border_strong; }
 window.mojave button:active,
-window.mojave button:checked { background-color: @mj_active; }
-window.mojave button:disabled { color: @mj_fg_dim; background-color: @mj_surface; }
-window.mojave button:focus-visible { outline: 1px solid @mj_accent; outline-offset: -1px; }
+window.mojave button:checked { background-color: @mj_active; box-shadow: $bevel_sunken; }
+window.mojave button:disabled { color: @mj_fg_dim; background-color: @mj_surface; box-shadow: none; }
+window.mojave button:focus-visible { $focus }
 
 window.mojave button.flat,
 window.mojave button.mj-ghost {
   border-color: transparent;
   background-color: transparent;
+  box-shadow: none;
 }
 window.mojave button.flat:hover,
 window.mojave button.mj-ghost:hover { background-color: @mj_hover; }
 window.mojave button.flat:checked,
 window.mojave button.mj-ghost:checked { background-color: @mj_active; }
 
-window.mojave button.mj-icon-button { padding: 0; min-width: 24px; min-height: 24px; }
+window.mojave button.mj-icon-button {
+  min-width: $h_control;
+  padding: 0;
+  border-radius: $r_round;
+}
 
 window.mojave button.suggested-action,
 window.mojave button.mj-primary {
   background-color: @mj_accent;
   border-color: @mj_accent;
   color: @mj_accent_fg;
+  font-weight: $w_emphasis;
 }
 window.mojave button.suggested-action:hover,
 window.mojave button.mj-primary:hover { background-color: @mj_accent_hover; }
 
-window.mojave button.destructive-action { color: @mj_accent; }
+window.mojave button.destructive-action,
+window.mojave button.mj-destructive {
+  border-color: @mj_accent;
+  color: @mj_accent;
+}
+window.mojave button.destructive-action:hover,
+window.mojave button.mj-destructive:hover { border-color: @mj_accent; background-color: @mj_accent_soft; }
 
 window.mojave .linked > button { border-radius: 0; margin-left: -1px; }
-window.mojave .linked > button:first-child { border-radius: 4px 0 0 4px; margin-left: 0; }
-window.mojave .linked > button:last-child { border-radius: 0 4px 4px 0; }
-window.mojave .linked > button:only-child { border-radius: 4px; }
+window.mojave .linked > button:first-child { border-radius: $r_control 0 0 $r_control; margin-left: 0; }
+window.mojave .linked > button:last-child { border-radius: 0 $r_control $r_control 0; }
+window.mojave .linked > button:only-child { border-radius: $r_control; }
 window.mojave .linked > button:checked {
   background-color: @mj_accent_soft;
   border-color: @mj_border_strong;
@@ -119,114 +152,152 @@ window.mojave .linked > button:checked {
 
 window.mojave entry,
 window.mojave spinbutton {
-  min-height: 26px;
-  padding: 0 7px;
-  border-radius: 4px;
-  border: 1px solid @mj_border;
+  min-height: $h_control;
+  padding: 0 $pad_field;
+  border-radius: $r_control;
+  border: $bd_control solid @mj_border;
   background-color: @mj_sunken;
   color: @mj_fg;
   caret-color: @mj_accent;
-  box-shadow: none;
+  box-shadow: $bevel_sunken;
   outline: none;
+  $transition
 }
 window.mojave entry:focus-within,
 window.mojave spinbutton:focus-within { border-color: @mj_accent; }
+window.mojave entry.error,
+window.mojave spinbutton.error { border-color: @mj_accent; }
 window.mojave entry > text > placeholder { color: @mj_fg_dim; }
 window.mojave entry image { color: @mj_fg_muted; }
 window.mojave text selection,
 window.mojave entry selection,
 window.mojave label selection { background-color: @mj_accent_soft; color: @mj_fg; }
 
-window.mojave spinbutton > button { border: none; background: transparent; min-width: 20px; }
+window.mojave spinbutton { padding-right: 0; }
+window.mojave spinbutton > button {
+  min-width: $h_compact;
+  min-height: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background-color: transparent;
+  box-shadow: none;
+}
+window.mojave spinbutton > button:hover { background-color: @mj_hover; }
 
-window.mojave scale { padding: 6px 0; min-height: 14px; }
+window.mojave scale { padding: $scale_pad 0; min-height: $thumb_h; }
 window.mojave scale trough {
   border: none;
   outline: none;
-  min-height: 3px;
-  border-radius: 2px;
+  min-height: $track;
+  border-radius: $r_track;
   background-color: @mj_border;
+  box-shadow: $bevel_sunken;
 }
 window.mojave scale highlight {
   border: none;
   margin: 0;
-  border-radius: 2px;
+  border-radius: $r_track;
   background-color: @mj_fg_muted;
 }
 window.mojave scale:hover highlight,
 window.mojave scale:focus-within highlight { background-color: @mj_accent; }
 window.mojave scale slider {
-  min-width: 8px;
-  min-height: 14px;
-  margin: -6px 0;
-  border-radius: 2px;
-  border: 1px solid @mj_border_strong;
+  min-width: $thumb_w;
+  min-height: $thumb_h;
+  margin: -$scale_pad 0;
+  border-radius: $r_track;
+  border: $bd_control solid @mj_border_strong;
   background-color: @mj_elevated;
-  box-shadow: none;
+  box-shadow: $bevel_raised;
 }
 
 window.mojave switch {
-  min-width: 30px;
-  min-height: 16px;
-  border-radius: 3px;
-  border: 1px solid @mj_border_strong;
+  min-width: $sw_w;
+  min-height: $sw_h;
+  padding: 0;
+  border-radius: $r_track;
+  border: $bd_control solid @mj_border_strong;
   background-color: @mj_sunken;
-  box-shadow: none;
+  box-shadow: $bevel_sunken;
+  $transition
 }
 window.mojave switch:checked { background-color: @mj_accent; border-color: @mj_accent; }
 window.mojave switch > slider {
-  min-width: 13px;
-  min-height: 13px;
-  margin: 1px;
-  border-radius: 2px;
+  min-width: $sw_tw;
+  min-height: $sw_th;
+  margin: $sw_inset;
+  border-radius: $r_track;
   background-color: @mj_fg_muted;
   border: none;
   box-shadow: none;
 }
 window.mojave switch:checked > slider { background-color: @mj_accent_fg; }
 window.mojave switch image { color: transparent; }
+window.mojave switch:focus-visible { $focus }
 
 window.mojave checkbutton check,
 window.mojave checkbutton radio {
-  min-width: 13px;
-  min-height: 13px;
-  border: 1px solid @mj_border_strong;
+  min-width: $check;
+  min-height: $check;
+  border: $bd_control solid @mj_border_strong;
   background-color: @mj_sunken;
   color: @mj_accent_fg;
-  border-radius: 3px;
-  box-shadow: none;
+  border-radius: $r_small;
+  box-shadow: $bevel_sunken;
 }
-window.mojave checkbutton radio { border-radius: 7px; }
+window.mojave checkbutton radio { border-radius: 999px; }
 window.mojave checkbutton check:checked,
 window.mojave checkbutton radio:checked { background-color: @mj_accent; border-color: @mj_accent; }
+window.mojave checkbutton:focus-visible { $focus }
 
-window.mojave dropdown > button { padding: 0 6px 0 8px; }
+window.mojave dropdown > button { padding: 0 $sp_lg 0 $sp_lg; }
+
 window.mojave popover > contents,
 window.mojave popover.menu > contents {
   background-color: @mj_elevated;
-  border: 1px solid @mj_border_strong;
-  border-radius: 6px;
-  padding: 4px;
-  box-shadow: 0 6px 18px -4px @mj_shadow;
+  border: $bd_float solid @mj_border_strong;
+  border-radius: $r_panel;
+  padding: $popover_pad;
+  box-shadow: $box_float;
   color: @mj_fg;
 }
-window.mojave popover > arrow { background-color: @mj_elevated; border: 1px solid @mj_border_strong; }
+window.mojave popover > arrow { background-color: @mj_elevated; border: $bd_float solid @mj_border_strong; }
 window.mojave popover listview > row,
-window.mojave popover modelbutton { border-radius: 3px; padding: 3px 8px; min-height: 22px; }
+window.mojave popover modelbutton {
+  border-radius: $r_control;
+  padding: 0 $sp_lg;
+  min-height: $h_menu;
+}
 window.mojave popover listview > row:hover,
 window.mojave popover modelbutton:hover { background-color: @mj_hover; }
+window.mojave popover.mj-bare > contents,
+window.mojave popover.mj-bare > arrow {
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+}
 
-window.mojave levelbar trough { min-height: 4px; padding: 0; border: none; border-radius: 2px; background-color: @mj_border; }
-window.mojave levelbar block.filled { border-radius: 2px; background-color: @mj_accent2; border: none; }
+window.mojave levelbar trough {
+  min-height: $meter;
+  padding: 0;
+  border: none;
+  border-radius: $r_track;
+  background-color: @mj_border;
+  box-shadow: $bevel_sunken;
+}
+window.mojave levelbar block.filled { border-radius: $r_track; background-color: @mj_accent2; border: none; }
 window.mojave levelbar block.empty { background: transparent; border: none; }
 window.mojave levelbar.mj-hot block.filled { background-color: @mj_accent; }
 
 window.mojave scrollbar { background: transparent; border: none; }
 window.mojave scrollbar slider {
-  min-width: 4px;
-  min-height: 4px;
-  border-radius: 2px;
-  border: 2px solid transparent;
+  min-width: $scrollbar;
+  min-height: $scrollbar;
+  border-radius: $r_track;
+  border: $sp_xs solid transparent;
   background-clip: padding-box;
   background-color: @mj_border_strong;
 }
@@ -243,9 +314,9 @@ window.mojave viewport { background-color: transparent; color: @mj_fg; }
 window.mojave listview > row,
 window.mojave list > row,
 window.mojave columnview > listview > row {
-  min-height: 24px;
-  padding: 0 4px;
-  border-radius: 3px;
+  min-height: $h_list;
+  padding: 0 $sp_sm;
+  border-radius: $r_control;
   background-color: transparent;
 }
 window.mojave listview > row:hover,
@@ -253,49 +324,59 @@ window.mojave list > row:hover,
 window.mojave columnview > listview > row:hover { background-color: @mj_hover; }
 window.mojave listview > row:selected,
 window.mojave list > row:selected,
-window.mojave columnview > listview > row:selected { background-color: @mj_accent_soft; color: @mj_fg; }
+window.mojave columnview > listview > row:selected { $sel }
+window.mojave listview > row:selected .mj-dim,
+window.mojave list > row:selected .mj-dim,
+window.mojave columnview > listview > row:selected .mj-dim,
+window.mojave listview > row:selected .mj-caption,
+window.mojave list > row:selected .mj-caption { color: $sel_dim; }
+window.mojave listview > row:selected .mj-icon,
+window.mojave list > row:selected .mj-icon { color: $sel_icon; }
+window.mojave listview > row:focus-visible,
+window.mojave list > row:focus-visible { $focus_inset }
 window.mojave columnview > header > button {
-  min-height: 22px;
+  min-height: $h_list;
   border-radius: 0;
   border: none;
-  border-bottom: 1px solid @mj_border;
+  border-bottom: $bd_divider solid @mj_border;
   background-color: @mj_surface;
   color: @mj_fg_muted;
-  font-size: 0.9em;
-  padding: 0 6px;
+  font-size: $fs_caption;
+  padding: 0 $sp_lg;
 }
 window.mojave columnview > header > button sort-indicator { color: @mj_fg_muted; min-width: 10px; }
-window.mojave columnview > listview > row > cell { padding: 0 6px; }
+window.mojave columnview > listview > row > cell { padding: 0 $sp_lg; }
 
 .mj-icon { color: inherit; }
 .mj-kbd {
-  font-size: 0.82em;
-  padding: 0 4px;
+  font-size: $fs_small;
+  padding: 0 $sp_sm;
   min-width: 10px;
-  border-radius: 3px;
-  border: 1px solid @mj_border_strong;
+  border-radius: $r_small;
+  border: $bd_control solid @mj_border_strong;
   background-color: @mj_sunken;
   color: @mj_fg_muted;
 }
 .mj-badge {
-  font-size: 0.78em;
-  font-weight: 600;
+  font-size: $fs_small;
+  font-weight: $w_heading;
   min-width: 8px;
-  padding: 0 4px;
-  border-radius: 3px;
+  padding: 0 $sp_sm;
+  border-radius: $r_track;
   background-color: @mj_accent;
   color: @mj_accent_fg;
 }
+.mj-bracket { color: @mj_fg_dim; }
 .mj-spark { color: @mj_accent2; }
 .mj-spark.mj-hot { color: @mj_accent; }
 .mj-spark.mj-muted { color: @mj_fg_dim; }
 
-.mj-meter-row { min-height: 22px; }
+.mj-meter-row { min-height: $h_list; }
 
 .mj-tile {
-  min-height: 46px;
-  padding: 6px 9px;
-  border-radius: 5px;
+  min-height: $h_tile;
+  padding: $sp_md $sp_lg;
+  border-radius: $r_card;
 }
 window.mojave button.mj-tile:checked {
   background-color: @mj_accent_soft;
@@ -303,63 +384,22 @@ window.mojave button.mj-tile:checked {
 }
 window.mojave button.mj-tile:checked .mj-icon { color: @mj_accent; }
 
-.mj-empty { padding: 24px; }
+.mj-empty { padding: $sp_xxl; }
 .mj-empty .mj-icon { color: @mj_fg_dim; }
 
 .mj-row {
-  min-height: 30px;
-  padding: 2px 10px;
-  border-bottom: 1px solid @mj_border;
+  min-height: $h_row;
+  padding: $sp_xs $sp_xl;
+  border-bottom: $bd_divider solid @mj_border;
 }
 .mj-row:last-child { border-bottom: none; }
+.mj-row-title { font-weight: $w_emphasis; }
 
-.mj-statusbar {
-  background-color: @mj_surface;
-  border-bottom: 1px solid @mj_border;
-  padding: 0 6px;
-}
-.mj-statusbar > box { min-height: 0; }
-window.mojave .mj-statusbar button {
-  min-height: 20px;
-  padding: 0 6px;
-  border: none;
-  background: transparent;
-}
-window.mojave .mj-statusbar button:hover { background-color: @mj_hover; }
-window.mojave .mj-statusbar button:checked { background-color: @mj_active; }
-window.mojave .mj-statusbar button.mj-icon-button { padding: 0 4px; min-width: 22px; }
+.mj-page { padding: $page_pad_y $page_pad_x $sp_xxl; }
 
-window.mojave .mj-statusbar button.mj-ws {
-  min-width: 20px;
-  min-height: 18px;
-  padding: 0;
-  font-size: 0.9em;
-  color: @mj_fg_dim;
-}
-window.mojave .mj-statusbar button.mj-ws.occupied { color: @mj_fg; }
-window.mojave .mj-statusbar button.mj-ws.focused {
-  background-color: @mj_accent;
-  color: @mj_accent_fg;
-}
-window.mojave .mj-statusbar button.mj-ws.urgent { box-shadow: inset 0 -2px @mj_accent; }
-
-.mj-window {
-  background-color: @mj_surface;
-  border: 1px solid @mj_border;
-  border-radius: 5px;
-  box-shadow: 0 2px 8px -3px @mj_shadow;
-}
-.mj-window.focused { border-color: @mj_accent; }
-.mj-window.monocle { border-radius: 0; border-color: transparent; box-shadow: none; }
-
-.mj-notification {
-  background-color: @mj_elevated;
-  border: 1px solid @mj_border_strong;
-  border-radius: 6px;
-  padding: 8px 10px;
-}
-.mj-notification.critical { border-color: @mj_accent; }
-
-window.mojave popover.mj-bar-popover > contents { padding: 0; }
-
-window.mojave .mj-statusbar button.mj-icon-button.mj-attention { color: @mj_accent; }
+.mj-dialog { padding: $sp_lg $sp_xl; }
+.mj-dialog.mj-stacked { min-width: $dialog_w; }
+.mj-dialog-title { font-weight: $w_heading; }
+.mj-dialog-body { font-size: $fs_caption; color: @mj_fg_muted; }
+.mj-dialog-keys { font-size: $fs_small; color: @mj_fg_dim; }
+.mj-dialog-actions button { min-width: 0; }

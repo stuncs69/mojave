@@ -157,8 +157,11 @@ fn main() -> ExitCode {
     let u = unlocked.clone();
     app.connect_activate(move |app| {
         let ctx = standalone::context(Platform::native(), false);
-        let user = users::current()
-            .unwrap_or_else(|| User { name: std::env::var("USER").unwrap_or_else(|_| "user".into()), full_name: None });
+        let user = users::current().unwrap_or_else(|| User {
+            name: std::env::var("USER").unwrap_or_else(|_| "user".into()),
+            full_name: None,
+            uid: 0,
+        });
         let verifier: Rc<dyn Verifier> = match &socket {
             Some(path) if !demo => Rc::new(SocketVerifier(path.clone())),
             _ => Rc::new(MockVerifier::new("mojave")),

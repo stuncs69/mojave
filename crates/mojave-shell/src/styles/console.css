@@ -1,31 +1,8 @@
-.mj-statusbar {
-  padding: 0;
-  border-bottom: 1px solid @mj_border_strong;
-}
+.mj-statusbar { padding: 0; border-bottom-color: @mj_border_strong; }
 window.mojave .mj-statusbar button.mj-bar-item,
-window.mojave .mj-statusbar menubutton.mj-bar-item > button {
-  min-height: 20px;
-  min-width: 0;
-  padding: 0 6px;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  color: @mj_fg_muted;
-  transition: none;
-}
-window.mojave .mj-statusbar button.mj-bar-item:hover,
-window.mojave .mj-statusbar menubutton.mj-bar-item > button:hover { background-color: @mj_hover; }
-.mj-statusbar .mj-bar-tag { color: @mj_fg_dim; margin-right: 1ex; }
+window.mojave .mj-statusbar menubutton.mj-bar-item > button { color: @mj_fg_muted; }
+.mj-statusbar .mj-bar-tag { margin-right: 1ex; }
 .mj-statusbar .mj-bar-item .mj-bar-tag { margin-right: 0; color: inherit; }
-
-window.mojave .mj-statusbar button.mj-ws {
-  min-width: 20px;
-  min-height: 20px;
-  padding: 0;
-  font-size: 1em;
-  color: @mj_fg_dim;
-}
-window.mojave .mj-statusbar button.mj-ws.occupied { color: @mj_fg; }
 window.mojave .mj-statusbar button.mj-ws.urgent { color: @mj_accent; box-shadow: none; }
 window.mojave .mj-statusbar button.mj-ws.focused,
 window.mojave .mj-statusbar button.mj-win.focused,
@@ -35,40 +12,12 @@ window.mojave .mj-statusbar menubutton.mj-bar-item > button:checked {
   box-shadow: none;
 }
 window.mojave .mj-statusbar menubutton.mj-bar-clock > button { color: @mj_fg; }
-.mj-statusbar menubutton.mj-bar-clock > button .mj-badge {
-  border-radius: 0;
-  padding: 0 1ex;
-  font-weight: normal;
-  font-size: 1em;
-}
+.mj-statusbar menubutton.mj-bar-clock > button .mj-badge { padding: 0 1ex; font-weight: $w_regular; }
 
-.mj-switcher { padding: 0 0 4px 0; }
-.mj-switcher-head,
-.mj-shortcuts-head {
-  min-height: 20px;
-  padding: 0 0 0 8px;
-  border: none;
-  background-color: @mj_active;
-  color: @mj_fg;
-}
-.mj-switcher-head .mj-heading,
-.mj-shortcuts-head .mj-heading { font-weight: normal; }
-.mj-switcher-head .mj-caption,
-.mj-shortcuts-head .mj-caption { color: @mj_fg_dim; font-size: 1em; }
-.mj-switcher row {
-  min-height: 20px;
-  padding: 0 8px;
-  border-radius: 0;
-  transition: none;
-}
-.mj-switcher row .mj-caption { font-size: 1em; color: @mj_fg_dim; }
-.mj-switcher row:selected { background-color: @mj_fg; color: @mj_surface; }
-.mj-switcher row:selected .mj-caption { color: @mj_surface; }
-
-.mj-shortcuts-body { padding: 0 8px 6px 8px; }
-.mj-shortcuts .mj-section { font-weight: normal; color: @mj_fg_dim; margin: 6px 0 0 0; }
-.mj-shortcuts .mj-card { border: none; border-radius: 0; background: none; }
-.mj-shortcuts .mj-row { min-height: 20px; padding: 0; border: none; }
-.mj-shortcuts .mj-caption { font-size: 1em; }
-
-.mj-window { box-shadow: none; }
+.mj-switcher { padding: 0 0 $sp_md 0; }
+.mj-switcher-head { margin: 0; }
+.mj-switcher row .mj-caption { color: @mj_fg_dim; }
+.mj-shortcuts-body { padding: 0 $sp_lg $sp_lg $sp_lg; }
+.mj-shortcuts .mj-section { color: @mj_fg_dim; margin: $sp_lg 0 0 0; border-bottom: none; }
+.mj-shortcuts .mj-card { border: none; background: none; }
+.mj-shortcuts .mj-row { padding: 0; border: none; }

@@ -7,7 +7,7 @@ license.workspace = true
 
 [dependencies]
 mojave-core.workspace = true
-mojave-theme = { workspace = true, features = ["png"] }
+mojave-theme = { workspace = true, features = ["png", "images"] }
 mojave-platform.workspace = true
 clap.workspace = true
 serde.workspace = true

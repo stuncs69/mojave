@@ -2,8 +2,9 @@ use gtk::pango::{EllipsizeMode, WrapMode};
 use gtk::prelude::*;
 use mojave_core::UiStyle;
 use mojave_core::notify::{Notification, Urgency, relative_age};
+use mojave_core::style::Density;
 use mojave_platform::clock::unix_now;
-use mojave_ui::widgets::{button as text_button, follow_style, hbox, label, spacer, vbox};
+use mojave_ui::widgets::{Gap, button as text_button, follow_style, hbox, hstack, label, spacer, vstack};
 use mojave_ui::{Ctx, Icon, IconView};
 
 pub(crate) struct Card {
@@ -17,7 +18,7 @@ pub fn card(ctx: &Ctx, n: &Notification, compact: bool) -> gtk::Widget {
 
 pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
     crate::install_css(ctx);
-    let root = hbox(10);
+    let root = hstack(Gap::Xl);
     root.add_css_class("mj-notification");
     if compact {
         root.add_css_class("compact");
@@ -31,12 +32,12 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
     glyph.set_valign(gtk::Align::Start);
     root.append(&glyph);
 
-    let text = vbox(2);
+    let text = vstack(Gap::Xs);
     text.add_css_class("mj-notify-text");
     text.set_hexpand(true);
     root.append(&text);
 
-    let head = hbox(6);
+    let head = hstack(Gap::Md);
     head.add_css_class("mj-notify-head");
     let app = label(if n.app.is_empty() { "unknown app" } else { &n.app }, &["mj-caption"]);
     app.set_ellipsize(EllipsizeMode::End);
@@ -78,7 +79,7 @@ pub(crate) fn build(ctx: &Ctx, n: &Notification, compact: bool) -> Card {
     }
     let actions: Vec<_> = n.actions.iter().filter(|(key, _)| key != "default").collect();
     let row = (!compact && !actions.is_empty()).then(|| {
-        let row = hbox(4);
+        let row = hstack(Gap::Sm);
         row.add_css_class("mj-notify-actions");
         for (key, name) in actions {
             let b = text_button(None, name);
@@ -122,28 +123,30 @@ impl Parts {
         ) else {
             return;
         };
-        let console = style == UiStyle::Console;
+        let console = style.metrics().text_first;
         glyph.set_visible(!console);
         close_icon.set_visible(!console);
         close_text.set_visible(console);
 
-        let strip = !compact && matches!(style, UiStyle::Classic | UiStyle::Console);
+        let strip = !compact && style.metrics().surface.banded();
         if strip {
             root.set_orientation(gtk::Orientation::Vertical);
             root.set_spacing(0);
             move_to(&glyph, &head);
             move_to(&head, root);
             root.add_css_class("strip");
+            head.add_css_class("mj-header");
         } else {
             root.set_orientation(gtk::Orientation::Horizontal);
-            root.set_spacing(10);
+            root.set_spacing(Gap::Xl.px(style));
             move_to(&head, &text);
             move_to(&glyph, root);
             root.remove_css_class("strip");
+            head.remove_css_class("mj-header");
         }
 
         if let Some(row) = self.actions.as_ref().and_then(|r| r.upgrade()) {
-            let soft = style == UiStyle::Soft;
+            let soft = style.metrics().density == Density::Comfortable;
             row.set_homogeneous(soft);
             let mut child = row.first_child();
             while let Some(c) = child {

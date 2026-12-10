@@ -32,14 +32,17 @@ It installs:
 
   - packages: doas dbus gtk4 bspwm sxhkd picom xorg-minimal
     xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
-    xdg-utils shared-mime-info xterm maim xclip xwallpaper slock
+    xdg-utils shared-mime-info xterm maim xclip libXext slock
     fusefs-exfat fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
     hicolor-icon-theme
   - the Mojave binaries, mojave-session and mojave-supervise in
     /usr/local/bin, mojave-login in /usr/local/sbin, its rc.d script,
     the pam.d files mojave and mojave-unlock, the Files desktop entry
-    (so xdg-open opens folders in Mojave Files), and
-    /usr/local/etc/mojave/login.toml (kept if present)
+    (so xdg-open opens folders in Mojave Files),
+    /usr/local/etc/mojave/login.toml (kept if present), and LICENSE and
+    THIRD_PARTY_NOTICES in /usr/local/share/doc/mojave
+  - /var/db/mojave/profiles (root:_mojave 0750) for the login screen's
+    per-user appearance profiles
 
 and sets up:
 
@@ -104,8 +107,8 @@ MOJAVE_SESSION_ID, so restarting mojaved doesn't start them again.
 The bar is an unmanaged dock; mojave-shell sets bspwm's top_padding for
 it. The launcher and control centre float; notifications are unmanaged.
 
-mojaved draws the wallpaper for each monitor onto the root window. Chosen
-JPEG pictures go to xwallpaper, which on FreeBSD can't read PNG.
+mojaved draws the wallpaper for each monitor onto the root window, natively
+(no external wallpaper tool). See "Wallpapers" below.
 
 appearance.renderer (auto, gl, vulkan, cairo) picks the GTK renderer;
 auto uses cairo when the X server has no DRI3 or no /dev/dri render node.
@@ -124,13 +127,46 @@ Colors always follow the phase.
     soft     rounded and roomy, with a floating bar; for touchpads and HiDPI
     console  monospace text, dense rows and keyboard hints; no icons
 
-Pick one in Settings › Appearance, or run
+Pick one in Settings âº Appearance, or run
 
     mojavectl config set appearance.style soft
 
 The change applies right away. Choosing a style in Settings also sets the bar
 height, window gap, border width and corner radius to the style's values;
 you can still adjust those afterwards.
+
+The interface style never changes the wallpaper, and the wallpaper never
+changes the style.
+
+Wallpapers
+----------
+
+Four adaptive wallpapers ship with Mojave, ported natively to Rust from the
+ASCII Magic library (MIT; see THIRD_PARTY_NOTICES): Fuji Dawn Lake, Neon
+Harbour Ferry, Redwood Forest Light and Whitewashed Cliff Village. Each one
+has its own dawn, daylight, dusk and night, follows the phase and animates
+gently. They need no network access.
+
+    mojavectl config set wallpaper.source cliff-village-sea
+    mojavectl config set wallpaper.animate false
+    mojavectl config set wallpaper.fps 3
+    mojavectl wallpaper --scene fuji-dawn-lake --phase night -o fuji.png
+
+Settings › Appearance › Wallpaper imports PNG, JPEG and WebP pictures into
+~/.local/share/mojave/wallpapers, so moving the original doesn't matter.
+Pictures are shown as they are (fill, fit, stretch, center or tile), never
+tinted by the phase.
+
+Login screen
+------------
+
+Each session publishes a small, validated appearance profile (style, phase
+mode, fonts, wallpaper choice, display layout; no paths) to mojave-login,
+which stores it as /var/db/mojave/profiles/<uid>.toml (root:_mojave 0640).
+The greeter starts with the last user's profile, restores that display
+layout, and follows the selected user. An imported wallpaper is shown on the
+login screen as a downscaled copy unless wallpaper.login_screen is off.
+login.toml's style applies only until a user has logged in.
 
 Components
 ----------

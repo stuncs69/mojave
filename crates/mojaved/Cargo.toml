@@ -11,10 +11,9 @@ dbus = ["dep:zbus"]
 
 [dependencies]
 mojave-core.workspace = true
-mojave-theme = { workspace = true, features = ["png"] }
+mojave-theme = { workspace = true, features = ["png", "images"] }
 mojave-platform.workspace = true
 libc.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 zbus = { workspace = true, optional = true }
-png.workspace = true

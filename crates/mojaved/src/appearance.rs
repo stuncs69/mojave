@@ -4,16 +4,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use mojave_core::config::Config;
-use mojave_core::ipc::{AppearanceInfo, Event};
+use mojave_core::ipc::{AppearanceInfo, Event, Request, Response};
 use mojave_core::paths;
 use mojave_core::phase::{AppearanceMode, DaySchedule, PhaseState};
 use mojave_core::system::Screen;
+use mojave_core::wallpaper::WallpaperSource;
 use mojave_platform::{Platform, PlatformError};
+use mojave_theme::library::Library;
 use mojave_theme::{Appearance, export};
 
 use crate::clock::Clock;
-use crate::daemon::Daemon;
-use crate::wallpaper;
+use crate::daemon::{Caller, Daemon};
+use crate::engine::{self, Plan};
 
 const REAL_TICK: Duration = Duration::from_secs(30);
 const FAST_TICK: Duration = Duration::from_millis(250);
@@ -22,6 +24,8 @@ const EVENT_STEP: f32 = 0.02;
 
 const RENDER_STEP: f32 = 0.05;
 const RENDER_INTERVAL: Duration = Duration::from_secs(60);
+
+const IMPORT_RETRY: Duration = Duration::from_secs(60);
 
 pub fn compute(config: &Config, clock: &Clock) -> AppearanceInfo {
     compute_at(config, clock.now(), clock.scale())
@@ -54,28 +58,44 @@ fn noticeable(old: &AppearanceInfo, new: &AppearanceInfo) -> bool {
         || distance(old, new) >= EVENT_STEP
 }
 
+pub fn look_due(last: Option<(&AppearanceInfo, Instant)>, info: &AppearanceInfo, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some((last, at)) => {
+            last.state.dominant() != info.state.dominant()
+                || (distance(last, info) >= RENDER_STEP && now.duration_since(at) >= RENDER_INTERVAL)
+        }
+    }
+}
+
 pub async fn task(daemon: Arc<Daemon>) {
     let mut last: Option<AppearanceInfo> = None;
-    let mut desktop = (daemon.platform.name == "freebsd").then(Desktop::default);
+    let live = daemon.platform.name == "freebsd" || {
+        let p = daemon.platform.clone();
+        tokio::task::spawn_blocking(move || p.display.screen().is_ok()).await.unwrap_or(false)
+    };
+    let mut desktop = live.then(|| Desktop::new(&daemon.platform));
     let screen_changed = Arc::new(AtomicBool::new(true));
     if desktop.is_some() {
         watch_screen(&daemon, &screen_changed);
     }
     loop {
-        let (info, wallpaper, config) = {
+        let (info, config) = {
             let st = daemon.lock();
-            let a = &st.config.appearance;
-            let wallpaper =
-                if a.adaptive_wallpaper { Wallpaper::Adaptive } else { Wallpaper::Static(a.wallpaper.clone()) };
-            (compute(&st.config, &st.clock), wallpaper, desktop.is_some().then(|| st.config.clone()))
+            (compute(&st.config, &st.clock), desktop.is_some().then(|| st.config.clone()))
         };
         if last.as_ref().is_none_or(|l| noticeable(l, &info)) {
             daemon.hub.broadcast(Event::Appearance(info.clone()));
             last = Some(info.clone());
         }
-        if let (Some(desktop), Some(config)) = (desktop.as_mut(), config) {
+        if let (Some(desktop), Some(mut config)) = (desktop.as_mut(), config) {
+            if let WallpaperSource::File(path) = config.wallpaper.source.clone()
+                && let Some(id) = desktop.adopt_legacy(&daemon, &path).await
+            {
+                config.wallpaper.source = WallpaperSource::Imported(id);
+            }
             let changed = screen_changed.swap(false, Ordering::Relaxed);
-            desktop.update(&daemon.platform, &info, wallpaper, config, changed).await;
+            desktop.update(&daemon.platform, &info, config, changed).await;
         }
         let tick = if info.time_scale > 1.0 { FAST_TICK } else { REAL_TICK };
         tokio::select! {
@@ -103,48 +123,66 @@ fn watch_screen(daemon: &Arc<Daemon>, changed: &Arc<AtomicBool>) {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-enum Wallpaper {
-    Adaptive,
-    Static(Option<PathBuf>),
+struct Legacy {
+    path: PathBuf,
+    id: Option<String>,
+    at: Instant,
 }
 
-#[derive(Default)]
 struct Desktop {
     rendered: Option<(AppearanceInfo, Instant)>,
-    shown: Option<(Wallpaper, Screen)>,
     screen: Option<Screen>,
     xterm: Option<String>,
+    wallpaper: Option<engine::Handle>,
+    legacy: Option<Legacy>,
 }
 
 impl Desktop {
+    fn new(platform: &Platform) -> Desktop {
+        Desktop { rendered: None, screen: None, xterm: None, wallpaper: engine::spawn(platform.clone()), legacy: None }
+    }
+
     fn due(&self, info: &AppearanceInfo, now: Instant) -> bool {
-        match &self.rendered {
-            None => true,
-            Some((last, at)) => {
-                last.state.dominant() != info.state.dominant()
-                    || (distance(last, info) >= RENDER_STEP && now.duration_since(*at) >= RENDER_INTERVAL)
+        look_due(self.rendered.as_ref().map(|(last, at)| (last, *at)), info, now)
+    }
+
+    async fn adopt_legacy(&mut self, daemon: &Arc<Daemon>, path: &Path) -> Option<String> {
+        if let Some(l) = self.legacy.as_ref().filter(|l| l.path == path) {
+            match &l.id {
+                Some(id) => return Some(id.clone()),
+                None if l.at.elapsed() < IMPORT_RETRY => return None,
+                None => {}
             }
         }
-    }
-
-    fn wallpaper_due(&self, wanted: &Wallpaper, screen: &Screen, look_due: bool) -> bool {
-        let same = self.shown.as_ref().is_some_and(|(w, s)| w == wanted && s == screen);
-        match wanted {
-            Wallpaper::Adaptive => look_due || !same,
-            Wallpaper::Static(Some(_)) => !same,
-            Wallpaper::Static(None) => false,
+        let from = path.to_owned();
+        let imported = tokio::task::spawn_blocking(move || Library::open_default().import(&from)).await;
+        let mut legacy = Legacy { path: path.to_owned(), id: None, at: Instant::now() };
+        let found = match imported {
+            Ok(Ok(found)) => found,
+            Ok(Err(e)) => {
+                if self.legacy.as_ref().is_none_or(|l| l.path != path) {
+                    eprintln!(
+                        "mojaved: wallpaper {} cannot be imported ({e}); using the default scene",
+                        path.display()
+                    );
+                }
+                self.legacy = Some(legacy);
+                return None;
+            }
+            Err(_) => return None,
+        };
+        legacy.id = Some(found.id.clone());
+        self.legacy = Some(legacy);
+        let value = WallpaperSource::Imported(found.id.clone()).to_string();
+        let mut caller = Caller { id: 0, queue: None };
+        match daemon.handle(Request::SetConfig { key: "wallpaper.source".into(), value }, &mut caller).await {
+            Response::Error { message } => eprintln!("mojaved: saving the imported wallpaper choice: {message}"),
+            _ => eprintln!("mojaved: wallpaper {} imported into the library as imported:{}", path.display(), found.id),
         }
+        Some(found.id)
     }
 
-    async fn update(
-        &mut self,
-        platform: &Platform,
-        info: &AppearanceInfo,
-        wallpaper: Wallpaper,
-        config: Config,
-        screen_changed: bool,
-    ) {
+    async fn update(&mut self, platform: &Platform, info: &AppearanceInfo, config: Config, screen_changed: bool) {
         if screen_changed || self.screen.is_none() {
             let p = platform.clone();
             self.screen = match tokio::task::spawn_blocking(move || p.display.screen()).await {
@@ -158,39 +196,29 @@ impl Desktop {
                 Err(_) => None,
             };
         }
-        let now = Instant::now();
-        let look_due = self.due(info, now);
-        let job = match &self.screen {
-            Some(screen) if self.wallpaper_due(&wallpaper, screen, look_due) => Some((wallpaper, screen.clone())),
-            _ => None,
-        };
-        if let Some((wanted, screen)) = &job {
-            self.shown = Some((wanted.clone(), screen.clone()));
+        if let (Some(engine), Some(screen)) = (&self.wallpaper, &self.screen) {
+            engine.send(Plan { wallpaper: config.wallpaper.clone(), info: info.clone(), screen: screen.clone() });
         }
-        if !look_due && job.is_none() {
+        let now = Instant::now();
+        if !self.due(info, now) {
             return;
         }
-        if look_due {
-            self.rendered = Some((info.clone(), now));
-        }
+        self.rendered = Some((info.clone(), now));
         let look = Appearance::resolve(info.state, info.sun);
-        let xterm = look_due
-            .then(|| export::xterm_defaults(&config, &look.tokens()))
-            .filter(|text| self.xterm.as_ref() != Some(text));
+        let xterm =
+            Some(export::xterm_defaults(&config, &look.tokens())).filter(|text| self.xterm.as_ref() != Some(text));
         if let Some(text) = &xterm {
             self.xterm = Some(text.clone());
         }
         let platform = platform.clone();
-        let _ = tokio::task::spawn_blocking(move || push(&platform, look, look_due, job, xterm)).await;
+        let _ = tokio::task::spawn_blocking(move || push(&platform, look, xterm)).await;
     }
 }
 
-fn push(platform: &Platform, look: Appearance, borders: bool, job: Option<(Wallpaper, Screen)>, xterm: Option<String>) {
-    if borders {
-        let tokens = look.tokens();
-        if let Err(e) = platform.wm.set_border_colors(&tokens.border.to_hex(), &tokens.accent.to_hex()) {
-            eprintln!("mojaved: border colours: {e}");
-        }
+fn push(platform: &Platform, look: Appearance, xterm: Option<String>) {
+    let tokens = look.tokens();
+    if let Err(e) = platform.wm.set_border_colors(&tokens.border.to_hex(), &tokens.accent.to_hex()) {
+        eprintln!("mojaved: border colours: {e}");
     }
     if let Some(text) = xterm {
         let path = paths::config_dir().join("app-defaults").join("XTerm");
@@ -198,35 +226,6 @@ fn push(platform: &Platform, look: Appearance, borders: bool, job: Option<(Wallp
             eprintln!("mojaved: terminal colours {}: {e}", path.display());
         }
     }
-    let result = match job {
-        Some((Wallpaper::Adaptive, screen)) => adaptive(platform, &look, &screen),
-        Some((Wallpaper::Static(Some(path)), screen)) => picture(platform, &look, &path, &screen),
-        Some((Wallpaper::Static(None), _)) | None => Ok(()),
-    };
-    if let Err(e) = result {
-        eprintln!("mojaved: wallpaper: {e}");
-    }
-}
-
-fn adaptive(platform: &Platform, look: &Appearance, screen: &Screen) -> Result<(), String> {
-    let image = wallpaper::adaptive(look, screen);
-    platform.display.set_root_image(image.width, image.height, &image.rgba).map_err(|e| e.to_string())?;
-    let cache = paths::cache_dir().join("wallpaper.png");
-    std::fs::create_dir_all(paths::cache_dir())
-        .and_then(|()| mojave_theme::wallpaper::save_png(&image.rgba, image.width, image.height, &cache))
-        .map_err(|e| format!("{}: {e}", cache.display()))
-}
-
-fn picture(platform: &Platform, look: &Appearance, path: &Path, screen: &Screen) -> Result<(), String> {
-    let shown = match wallpaper::read_png(path) {
-        Ok(Some(picture)) => {
-            let image = wallpaper::zoomed(&picture, screen, look.palette.bg);
-            platform.display.set_root_image(image.width, image.height, &image.rgba)
-        }
-        Ok(None) => platform.display.set_wallpaper(path),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
-    shown.map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn write_if_changed(path: &Path, text: &str) -> std::io::Result<()> {
@@ -274,6 +273,16 @@ mod tests {
     }
 
     #[test]
+    fn the_phase_does_not_depend_on_the_interface_style() {
+        let mut c = Config::default();
+        let reference = compute_at(&c, 1_765_000_000.0, 1.0);
+        for style in mojave_core::UiStyle::ALL {
+            c.appearance.style = style;
+            assert_eq!(compute_at(&c, 1_765_000_000.0, 1.0), reference, "{style:?}");
+        }
+    }
+
+    #[test]
     fn small_drifts_are_not_events() {
         let a = info(Phase::Daylight, Phase::Dusk, 0.30, 0.2);
         assert!(!noticeable(&a, &info(Phase::Daylight, Phase::Dusk, 0.31, 0.2)));
@@ -283,36 +292,19 @@ mod tests {
     }
 
     #[test]
-    fn wallpaper_render_is_throttled() {
+    fn look_render_is_throttled() {
         let t0 = Instant::now();
-        let mut d = Desktop::default();
         let a = info(Phase::Daylight, Phase::Dusk, 0.10, 0.2);
-        assert!(d.due(&a, t0));
-        d.rendered = Some((a, t0));
+        assert!(look_due(None, &a, t0));
+        let last = Some((&a, t0));
         let moved = info(Phase::Daylight, Phase::Dusk, 0.20, 0.2);
-        assert!(!d.due(&moved, t0 + Duration::from_secs(10)), "too soon");
-        assert!(d.due(&moved, t0 + Duration::from_secs(61)));
-        assert!(!d.due(&info(Phase::Daylight, Phase::Dusk, 0.12, 0.2), t0 + Duration::from_secs(120)));
-        assert!(d.due(&info(Phase::Daylight, Phase::Dusk, 0.6, 0.2), t0 + Duration::from_secs(1)), "phase flip");
-    }
-
-    #[test]
-    fn wallpaper_follows_selection_and_screen_changes() {
-        let mut d = Desktop::default();
-        let small = Screen::single(1920, 1080);
-        let vm = Screen::single(2358, 1280);
-        let photo = Wallpaper::Static(Some("/home/tim/photo.jpg".into()));
-        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, false), "nothing shown yet");
-        d.shown = Some((Wallpaper::Adaptive, small.clone()));
-        assert!(!d.wallpaper_due(&Wallpaper::Adaptive, &small, false));
-        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, true), "the sky moved on");
-        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &vm, false), "resolution changed");
-        assert!(d.wallpaper_due(&photo, &small, false), "a picture was chosen");
-        d.shown = Some((photo.clone(), small.clone()));
-        assert!(!d.wallpaper_due(&photo, &small, true), "pictures don't follow the phase");
-        assert!(d.wallpaper_due(&photo, &vm, false));
-        assert!(d.wallpaper_due(&Wallpaper::Adaptive, &small, false), "back to adaptive");
-        assert!(!d.wallpaper_due(&Wallpaper::Static(None), &vm, true), "no picture set: leave the screen alone");
+        assert!(!look_due(last, &moved, t0 + Duration::from_secs(10)), "too soon");
+        assert!(look_due(last, &moved, t0 + Duration::from_secs(61)));
+        assert!(!look_due(last, &info(Phase::Daylight, Phase::Dusk, 0.12, 0.2), t0 + Duration::from_secs(120)));
+        assert!(
+            look_due(last, &info(Phase::Daylight, Phase::Dusk, 0.6, 0.2), t0 + Duration::from_secs(1)),
+            "phase flip"
+        );
     }
 
     #[test]

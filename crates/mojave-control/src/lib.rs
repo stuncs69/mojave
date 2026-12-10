@@ -13,10 +13,11 @@ use mojave_core::system::{
     BatteryInfo, BatteryState, LinkKind, MIN_BRIGHTNESS, NetworkState, WifiNetwork, WifiSecurity,
 };
 use mojave_platform::{PlatformError, SessionAction};
+use mojave_ui::Sheet;
 use mojave_ui::standalone::AppSpec;
 use mojave_ui::widgets::{
-    Segmented, SliderRow, ToggleTile, caption, follow_style, hbox, icon_button, icon_button_text, label, section,
-    spacer, toolbar, vbox,
+    Dialog, DialogLayout, Gap, Segmented, SliderRow, ToggleTile, animate_revealer, animate_stack, caption,
+    follow_style, header, hstack, icon_button, icon_button_text, label, pad, section, spacer, vbox, vstack,
 };
 use mojave_ui::{Ctx, Icon, IconView, Status, appearance, format};
 
@@ -24,20 +25,6 @@ pub const APP: AppSpec =
     AppSpec { name: "mojave-control", id: "org.mojave.Control", title: "Quick Settings", width: 340, height: 560 };
 
 const WRITE_INTERVAL: Duration = Duration::from_millis(80);
-const TRANSITION_MS: u32 = 140;
-
-fn transition_ms(style: UiStyle) -> u32 {
-    match style {
-        UiStyle::Modern => TRANSITION_MS,
-        UiStyle::Soft => 180,
-        UiStyle::Classic | UiStyle::Console => 0,
-    }
-}
-
-fn follow_motion(r: &gtk::Revealer) {
-    follow_style(r, |r, s| r.set_transition_duration(transition_ms(s)));
-}
-
 const NOTIFY_APP: &str = "Quick Settings";
 
 const MODES: [AppearanceMode; 5] = [
@@ -56,44 +43,11 @@ const SESSION: [(SessionAction, Icon, &str); 5] = [
     (SessionAction::PowerOff, Icon::Power, "off"),
 ];
 
-const CSS: &str = "
-.mj-control .mj-section { margin: 4px 0 0 2px; }
-.mj-control-footer {
-  min-height: 32px;
-  padding: 0 6px 0 10px;
-  background-color: @mj_surface;
-  border-top: 1px solid @mj_border;
-}
-.mj-control-error {
-  padding: 4px 4px 4px 8px;
-  border: 1px solid @mj_accent;
-  border-radius: 5px;
-  background-color: @mj_sunken;
-}
-.mj-control-error .mj-warn { color: @mj_accent; }
-window.mojave button.mj-control-disclosure { min-height: 22px; padding: 0 4px 0 2px; }
-.mj-control-nets > row { min-height: 26px; padding: 0 8px; }
-.mj-control-nets .mj-check { color: @mj_accent; }
-window.mojave .mj-control-nets button.mj-icon-button { min-width: 20px; min-height: 20px; }
-";
-
-const LAYERS: mojave_ui::theme::StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
-
-fn install_css(ctx: &Ctx) {
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    ctx.theme.add_style_layers(LAYERS);
-    let Some(display) = gtk::gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
+const SHEET: Sheet = Sheet {
+    name: "mojave-control",
+    base: include_str!("style.css"),
+    layers: &[(UiStyle::Soft, include_str!("styles/soft.css")), (UiStyle::Console, include_str!("styles/console.css"))],
+};
 
 fn spawn<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static, done: impl FnOnce(T) + 'static) {
     glib::spawn_future_local(async move {
@@ -112,7 +66,7 @@ struct ErrorLine {
 
 impl ErrorLine {
     fn new() -> Self {
-        let row = hbox(6);
+        let row = hstack(Gap::Md);
         row.add_css_class("mj-control-error");
         let warn = IconView::decorative(Icon::Warning, 14);
         warn.widget.add_css_class("mj-warn");
@@ -127,7 +81,7 @@ impl ErrorLine {
         row.append(&close);
         let revealer =
             gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).child(&row).build();
-        follow_motion(&revealer);
+        animate_revealer(&revealer);
         let this = Self { revealer, text, source: Rc::new(RefCell::new("")) };
         let r = this.revealer.clone();
         close.connect_clicked(move |_| r.set_reveal_child(false));
@@ -207,7 +161,7 @@ struct Outputs {
 
 impl Outputs {
     fn new(ctx: &Ctx, err: &ErrorLine) -> Self {
-        let row = hbox(8);
+        let row = hstack(Gap::Lg);
         row.set_visible(false);
         row.append(&label("Output", &["mj-dim"]));
         let names = gtk::StringList::new(&[]);
@@ -288,15 +242,14 @@ fn name_factory(ellipsize: bool) -> gtk::SignalListItemFactory {
 }
 
 pub fn build(ctx: &Ctx) -> gtk::Widget {
-    install_css(ctx);
+    ctx.theme.add_sheet(SHEET);
     let root = vbox(0);
     root.add_css_class("mj-control");
     root.set_hexpand(true);
     root.set_vexpand(true);
     let err = ErrorLine::new();
 
-    let header = toolbar();
-    header.add_css_class("mj-control-head");
+    let header = header();
     let date = label("", &["mj-heading"]);
     let title = label("Control center", &["mj-heading"]);
     header.append(&date);
@@ -309,59 +262,43 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     root.append(&header);
     let d = date.downgrade();
     follow_style(&title, move |title, style| {
-        let strip = matches!(style, UiStyle::Classic | UiStyle::Console);
+        let strip = style.metrics().surface.banded();
         title.set_visible(strip);
         if let Some(d) = d.upgrade() {
             d.set_visible(!strip);
         }
     });
 
-    let body = vbox(8);
+    let body = vstack(Gap::Lg);
+    pad(&body, Gap::Lg);
     body.append(&err.revealer);
 
-    let grid = gtk::Grid::builder().column_spacing(6).row_spacing(6).column_homogeneous(true).build();
+    let grid = gtk::Grid::builder().column_homogeneous(true).build();
     let wifi = ToggleTile::new(Icon::WifiOff, "Wi-Fi");
     let dnd = ToggleTile::new(Icon::Bell, "Do Not Disturb");
     let mute = ToggleTile::new(Icon::Volume(3), "Mute");
     let adaptive = ToggleTile::new(Icon::Adaptive, "Adaptive");
     let tiles = [wifi.button.clone(), dnd.button.clone(), mute.button.clone(), adaptive.button.clone()];
     follow_style(&grid, move |grid, style| {
-        let columns = if style == UiStyle::Console { 1 } else { 2 };
+        let columns = if style.metrics().text_first { 1 } else { 2 };
         for (i, t) in tiles.iter().enumerate() {
             if t.parent().is_some() {
                 grid.remove(t);
             }
             grid.attach(t, (i % columns) as i32, (i / columns) as i32, 1, 1);
         }
-        let gap = match style {
-            UiStyle::Soft => 8,
-            UiStyle::Console => 0,
-            _ => 6,
-        };
-        grid.set_row_spacing(gap);
-        grid.set_column_spacing(gap);
+        let gap = if style.metrics().text_first { 0 } else { Gap::Md.px(style) };
+        grid.set_row_spacing(gap as u32);
+        grid.set_column_spacing(gap as u32);
     });
     body.append(&grid);
-    follow_style(&body, |body, style| {
-        let (top, side, bottom, spacing) = match style {
-            UiStyle::Modern => (8, 10, 10, 8),
-            UiStyle::Classic => (8, 8, 8, 8),
-            UiStyle::Soft => (14, 14, 14, 12),
-            UiStyle::Console => (4, 8, 6, 4),
-        };
-        body.set_margin_top(top);
-        body.set_margin_bottom(bottom);
-        body.set_margin_start(side);
-        body.set_margin_end(side);
-        body.set_spacing(spacing);
-    });
 
     let volume = SliderRow::new(Icon::Volume(3), "Volume");
     let brightness = SliderRow::new(Icon::Brightness, "Brightness");
     brightness.scale.set_range(f64::from(MIN_BRIGHTNESS), 1.0);
     brightness.widget.set_visible(false);
     let outputs = Outputs::new(ctx, &err);
-    let sliders = vbox(2);
+    let sliders = vstack(Gap::Xs);
     sliders.append(&volume.widget);
     sliders.append(&outputs.row);
     sliders.append(&brightness.widget);
@@ -401,7 +338,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     root.append(&session_bar(ctx, &err, &root));
     let keys = label("↑↓ move  space toggle  esc close", &["mj-control-keys"]);
     keys.set_xalign(0.0);
-    follow_style(&keys, |k, style| k.set_visible(style == UiStyle::Console));
+    follow_style(&keys, |k, style| k.set_visible(style.metrics().text_first));
     root.append(&keys);
 
     let power_pending = Rc::new(Cell::new(false));
@@ -672,7 +609,6 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
     if let Some(l) = lapse {
         l.bind(&root);
     }
-
     root.upcast()
 }
 
@@ -733,10 +669,10 @@ struct NetworksInner {
 
 impl Networks {
     fn new(ctx: &Ctx, err: &ErrorLine) -> Self {
-        let widget = vbox(4);
-        let head = hbox(2);
+        let widget = vstack(Gap::Sm);
+        let head = hstack(Gap::Xs);
         let chevron = IconView::decorative(Icon::ChevronRight, 12);
-        let title = hbox(4);
+        let title = hstack(Gap::Sm);
         title.append(&chevron.widget);
         title.append(&label("Wi-Fi networks", &["mj-section"]));
         let toggle =
@@ -754,12 +690,12 @@ impl Networks {
         list.set_visible(false);
         let note = caption("");
         note.set_margin_start(2);
-        let content = vbox(4);
+        let content = vstack(Gap::Sm);
         content.append(&list);
         content.append(&note);
         let revealer =
             gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).child(&content).build();
-        follow_motion(&revealer);
+        animate_revealer(&revealer);
         widget.append(&revealer);
 
         let inner = Rc::new(NetworksInner {
@@ -830,9 +766,9 @@ impl Networks {
         }
         s.list.remove_all();
         for n in &found {
-            let line = hbox(8);
+            let line = hstack(Gap::Lg);
             let mark = label(if n.connected { "*" } else { " " }, &["mj-net-mark"]);
-            follow_style(&mark, |m, style| m.set_visible(style == UiStyle::Console));
+            follow_style(&mark, |m, style| m.set_visible(style.metrics().text_first));
             line.append(&mark);
             line.append(&IconView::decorative(Icon::wifi(Some(n.signal)), 14).widget);
             let name = label(&n.ssid, &[]);
@@ -1048,7 +984,7 @@ struct Prompt {
 
 impl Prompt {
     fn new(ssid: &str) -> Self {
-        let form = vbox(6);
+        let form = vstack(Gap::Md);
         form.set_margin_top(6);
         let entry =
             gtk::PasswordEntry::builder().show_peek_icon(true).placeholder_text("Password").hexpand(true).build();
@@ -1062,7 +998,7 @@ impl Prompt {
         error.set_wrap(true);
         error.set_xalign(0.0);
         error.set_visible(false);
-        let buttons = hbox(6);
+        let buttons = hstack(Gap::Md);
         buttons.append(&spinner);
         buttons.append(&spacer());
         buttons.append(&cancel);
@@ -1110,9 +1046,9 @@ struct TimeLapse {
 
 impl TimeLapse {
     fn new(ctx: &Ctx) -> Rc<Self> {
-        let widget = vbox(4);
+        let widget = vstack(Gap::Sm);
         widget.append(&section("Time-lapse"));
-        let row = hbox(8);
+        let row = hstack(Gap::Lg);
         let speed = Segmented::new(&[(None, "1×"), (None, "60×"), (None, "600×")]);
         speed.set_tooltips(&["Real time", "One hour per minute", "Ten hours per minute"]);
         speed.widget.set_hexpand(true);
@@ -1172,35 +1108,34 @@ fn session_bar(ctx: &Ctx, err: &ErrorLine, root: &gtk::Box) -> gtk::Stack {
         .transition_type(gtk::StackTransitionType::Crossfade)
         .css_classes(["mj-control-footer"])
         .build();
-    follow_style(&stack, |st, s| st.set_transition_duration(transition_ms(s)));
+    animate_stack(&stack);
 
-    let actions = hbox(2);
-    actions.append(&label("Session", &["mj-dim"]));
+    stack.set_vhomogeneous(false);
+    stack.set_hhomogeneous(false);
+    let actions = hstack(Gap::Xs);
+    actions.add_css_class("mj-control-actions");
+    let session = label("Session", &["mj-dim"]);
+    follow_style(&session, |l, s| l.set_visible(!s.metrics().text_first));
+    actions.append(&session);
     actions.append(&spacer());
-    let confirm = hbox(6);
-    let question = label("", &[]);
-    question.set_hexpand(true);
-    let cancel = gtk::Button::builder().label("Cancel").css_classes(["flat"]).valign(gtk::Align::Center).build();
-    let go = gtk::Button::builder().css_classes(["mj-primary"]).valign(gtk::Align::Center).build();
-    confirm.append(&question);
-    confirm.append(&cancel);
-    confirm.append(&go);
+    let dialog = Dialog::new(DialogLayout::Inline, "", None, "Cancel", "Confirm", true);
+    let (cancel, go) = (dialog.cancel.clone(), dialog.confirm.clone());
     stack.add_named(&actions, Some("actions"));
-    stack.add_named(&confirm, Some("confirm"));
+    stack.add_named(&dialog.widget, Some("confirm"));
 
     let chosen: Rc<Cell<Option<SessionAction>>> = Rc::default();
     for (action, icon, text) in SESSION {
         let b = icon_button_text(icon, action.label(), text);
-        let (ctx, err, stack, chosen, question, go) =
-            (ctx.clone(), err.clone(), stack.clone(), chosen.clone(), question.clone(), go.clone());
+        let (ctx, err, stack, chosen, dialog) =
+            (ctx.clone(), err.clone(), stack.clone(), chosen.clone(), dialog.clone());
         b.connect_clicked(move |_| match action {
             SessionAction::Lock | SessionAction::Suspend => run_session(&ctx, &err, action),
             _ => {
                 chosen.set(Some(action));
-                question.set_text(&format!("{} now?", action.label()));
-                go.set_label(action.label());
+                dialog.set_title(&format!("{} now?", action.label()));
+                dialog.set_confirm_label(action.label());
                 stack.set_visible_child_name("confirm");
-                go.grab_focus();
+                dialog.focus_confirm();
             }
         });
         actions.append(&b);

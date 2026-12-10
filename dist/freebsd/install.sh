@@ -11,7 +11,7 @@ usage() {
 
 PACKAGES="doas dbus gtk4 bspwm sxhkd picom
     xorg-minimal xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
-    xdg-utils shared-mime-info xterm maim xclip xwallpaper slock
+    xdg-utils shared-mime-info xterm maim xclip libXext slock
     fusefs-exfat fusefs-ntfs
     plex-ttf iosevka dejavu adwaita-icon-theme hicolor-icon-theme"
 
@@ -98,6 +98,14 @@ say "installed binaries and session files"
 
 pw usershow _mojave >/dev/null 2>&1 || pw useradd -n _mojave -c "Mojave greeter" -d /var/db/mojave-greeter -s /usr/sbin/nologin
 install -d -o _mojave -g _mojave -m 0700 /var/db/mojave-greeter
+install -d -o root -g wheel -m 0755 /var/db/mojave
+install -d -o root -g _mojave -m 0750 /var/db/mojave/profiles
+
+root=$(cd "$dist/.." && pwd)
+install -d -m 0755 /usr/local/share/doc/mojave
+for doc in LICENSE THIRD_PARTY_NOTICES; do
+    [ ! -f "$root/$doc" ] || install -m 0644 "$root/$doc" "/usr/local/share/doc/mojave/$doc"
+done
 
 doas_rules() {
     rule="permit nopass :$DOAS_GROUP as root cmd"

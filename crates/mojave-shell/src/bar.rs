@@ -8,8 +8,10 @@ use mojave_core::UiStyle;
 use mojave_core::config::Action;
 use mojave_core::ipc::Event;
 use mojave_core::phase::{AppearanceMode, Phase};
+use mojave_core::style::Density;
 use mojave_core::system::{BatteryState, LinkKind, WindowInfo, WorkspaceInfo};
-use mojave_ui::widgets::{follow_style, hbox, label};
+use mojave_ui::Sheet;
+use mojave_ui::widgets::{Gap, follow_style, hbox, hstack, label};
 use mojave_ui::{Ctx, Icon, IconView, appearance, format, widgets::Sparkline};
 
 use crate::switcher::Switcher;
@@ -35,7 +37,7 @@ pub struct Bar {
 pub(crate) fn icon_or_text(icon: &impl IsA<gtk::Widget>, text: &gtk::Label) {
     let text = text.downgrade();
     follow_style(icon.upcast_ref(), move |icon, style| {
-        let console = style == UiStyle::Console;
+        let console = style.metrics().text_first;
         icon.set_visible(!console);
         if let Some(t) = text.upgrade() {
             t.set_visible(console);
@@ -70,7 +72,7 @@ fn status_segment(icon: &IconView, tag_text: &str) -> (gtk::Box, gtk::Label) {
 }
 
 fn segment() -> gtk::Box {
-    let b = hbox(5);
+    let b = hstack(Gap::Md);
     b.set_valign(gtk::Align::Center);
     b
 }
@@ -85,7 +87,7 @@ fn bar_popover(child: &gtk::Widget) -> gtk::Popover {
     child.set_size_request(child.width_request().max(340), child.height_request().max(440));
     p.add_css_class("mj-bar-popover");
     p.connect_show(|p| {
-        let offset = if mojave_ui::widgets::current_style() == UiStyle::Soft {
+        let offset = if mojave_ui::widgets::current_metrics().bar_inset > 0 {
             let below = p.parent().and_then(|button| {
                 let bar = button.ancestor(gtk::CenterBox::static_type())?;
                 let b = button.compute_bounds(&bar)?;
@@ -101,22 +103,26 @@ fn bar_popover(child: &gtk::Widget) -> gtk::Popover {
     p
 }
 
-const LAYERS: mojave_ui::theme::StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
+const SHEET: Sheet = Sheet {
+    name: "mojave-shell",
+    base: include_str!("style.css"),
+    layers: &[
+        (UiStyle::Classic, include_str!("styles/classic.css")),
+        (UiStyle::Soft, include_str!("styles/soft.css")),
+        (UiStyle::Console, include_str!("styles/console.css")),
+    ],
+};
 
 impl Bar {
     pub fn new(ctx: &Ctx, control_panel: &gtk::Widget, history_panel: &gtk::Widget, focus: FocusFn) -> Rc<Bar> {
-        ctx.theme.add_style_layers(LAYERS);
+        ctx.theme.add_sheet(SHEET);
         let height = ctx.config.get().bar.height as i32;
         let widget = gtk::CenterBox::new();
         widget.add_css_class("mj-statusbar");
         widget.set_height_request(height);
         widget.set_valign(gtk::Align::Start);
 
-        let left = hbox(8);
+        let left = hstack(Gap::Lg);
         let mark = gtk::Button::builder()
             .child(&glyph(Icon::Mojave, 14, "run"))
             .tooltip_text("Launcher")
@@ -126,7 +132,7 @@ impl Bar {
         let c = ctx.clone();
         mark.connect_clicked(move |_| c.perform(Action::Launcher));
         left.append(&mark);
-        let ws_box = hbox(2);
+        let ws_box = hstack(Gap::Xs);
         ws_box.set_valign(gtk::Align::Center);
         ws_box.add_css_class("mj-ws-well");
         left.append(&ws_box);
@@ -149,11 +155,11 @@ impl Bar {
         widget.set_center_widget(Some(&history));
 
         let origin = Rc::new(Cell::new((0, 0)));
-        let right = hbox(12);
+        let right = hstack(Gap::Xl);
         right.set_valign(gtk::Align::Center);
         if !ctx.preview {
             let tray = Tray::new(ctx, origin.clone()).widget.clone();
-            follow_style(&tray, |w, style| w.set_visible(style != UiStyle::Console));
+            follow_style(&tray, |w, style| w.set_visible(!style.metrics().text_first));
             right.append(&tray);
         }
 
@@ -170,7 +176,7 @@ impl Bar {
         spark.widget.set_content_width(36);
         spark.widget.set_valign(gtk::Align::Center);
         spark.widget.add_css_class("mj-bar-spark");
-        follow_style(&spark.widget, |w, style| w.set_visible(style != UiStyle::Console));
+        follow_style(&spark.widget, |w, style| w.set_visible(!style.metrics().text_first));
         cpu.append(&spark.widget);
         let cpu_label = num("--%");
         cpu_label.set_width_chars(4);
@@ -416,11 +422,11 @@ impl Bar {
             w.set_margin_top(inset);
             w.set_margin_start(inset);
             w.set_margin_end(inset);
-            bar.ws_dots.set(style == UiStyle::Soft);
+            bar.ws_dots.set(style.metrics().density == Density::Comfortable);
             for b in bar.ws_buttons.borrow().iter() {
                 bar.style_ws(b);
             }
-            bar.window_list.set_text_only(style == UiStyle::Console);
+            bar.window_list.set_text_only(style.metrics().text_first);
             bar.show_windows();
         });
         bar

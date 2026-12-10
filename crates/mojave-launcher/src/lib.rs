@@ -3,7 +3,6 @@ mod rank;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Once;
 use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
@@ -14,9 +13,9 @@ use mojave_core::paths;
 use mojave_core::phase::{AppearanceMode, Phase};
 use mojave_core::system::AppEntry;
 use mojave_platform::clock::unix_now;
+use mojave_ui::Sheet;
 use mojave_ui::standalone::AppSpec;
-use mojave_ui::theme::StyleLayers;
-use mojave_ui::widgets::{self, empty_state, hbox, kbd, label, vbox};
+use mojave_ui::widgets::{self, Gap, empty_state, hstack, kbd, label, vbox};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use rank::{Candidate, Field, History, Hit, rank};
@@ -26,37 +25,18 @@ pub const APP: AppSpec =
 
 const APPS_MAX_AGE: Duration = Duration::from_secs(60);
 
-const CSS: &str = "
-.mj-launcher-search { min-height: 40px; padding: 0 12px; border-bottom: 1px solid @mj_border; }
-.mj-launcher-search > .mj-icon { color: @mj_fg_muted; }
-window.mojave .mj-launcher-search entry,
-window.mojave .mj-launcher-search entry:focus-within {
-  min-height: 38px;
-  padding: 0;
-  border: none;
-  background-color: transparent;
-  font-size: 1.1em;
-}
-window.mojave .mj-launcher-list { padding: 4px; }
-window.mojave .mj-launcher-list > row { min-height: 30px; padding: 0 8px; border-radius: 4px; }
-window.mojave .mj-launcher-list > row:selected .mj-icon { color: @mj_accent; }
-.mj-launcher-list .mj-icon { color: @mj_fg_muted; }
-";
-const LAYERS: StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
+const SHEET: Sheet = Sheet {
+    name: "mojave-launcher",
+    base: include_str!("style.css"),
+    layers: &[
+        (UiStyle::Classic, include_str!("styles/classic.css")),
+        (UiStyle::Soft, include_str!("styles/soft.css")),
+        (UiStyle::Console, include_str!("styles/console.css")),
+    ],
+};
 
 fn install_css(ctx: &Ctx) {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let Some(display) = gdk::Display::default() else { return };
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        ctx.theme.add_style_layers(LAYERS);
-    });
+    ctx.theme.add_sheet(SHEET);
 }
 
 #[derive(Clone)]
@@ -252,7 +232,7 @@ pub fn build(ctx: &Ctx) -> Launcher {
 
     let entry = gtk::Entry::builder().placeholder_text("Search apps and actions").hexpand(true).build();
     entry.update_property(&[gtk::accessible::Property::Label("Search apps and actions")]);
-    let search = hbox(8);
+    let search = hstack(Gap::Lg);
     search.add_css_class("mj-launcher-search");
     search.append(&IconView::decorative(Icon::Search, 14).widget);
     search.append(&widgets::console_text(">", &["mj-launcher-prompt"]));
@@ -272,7 +252,7 @@ pub fn build(ctx: &Ctx) -> Launcher {
     let status = label("", &[]);
     status.set_hexpand(true);
     status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    let footer = hbox(8);
+    let footer = hstack(Gap::Lg);
     footer.add_css_class("mj-statusline");
     footer.append(&status);
     footer.append(&widgets::console_text("↑↓ move  ↵ open  esc close", &[]));
@@ -548,7 +528,7 @@ impl Inner {
 }
 
 fn result_row(item: &Item, hit: &Hit) -> (gtk::ListBoxRow, gtk::Label) {
-    let row_box = hbox(8);
+    let row_box = hstack(Gap::Xl);
     row_box.append(&IconView::decorative(item.icon, 14).widget);
 
     let name = gtk::Label::new(None);

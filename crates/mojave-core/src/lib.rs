@@ -4,6 +4,7 @@ pub mod ipc;
 pub mod notify;
 pub mod paths;
 pub mod phase;
+pub mod profile;
 pub mod rng;
 pub mod style;
 pub mod system;
@@ -12,6 +13,7 @@ pub mod time;
 pub mod tray;
 #[cfg(unix)]
 pub mod unlock;
+pub mod wallpaper;
 pub mod window;
 
 pub use config::Config;

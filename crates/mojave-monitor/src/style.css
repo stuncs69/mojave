@@ -1,5 +1,4 @@
-.mj-monitor flowbox { padding: 6px; }
-.mj-monitor flowboxchild { padding: 0; background: none; }
-.mj-monitor .mj-card { padding: 7px 10px 8px; }
-.mj-monitor .mj-card .mj-big { font-size: 1.45em; }
+.mj-monitor flowbox { padding: $sp_md; }
+.mj-monitor flowboxchild { padding: $sp_xs; background: none; }
+.mj-monitor .mj-card { box-shadow: $bevel_sunken; }
 .mj-monitor .mj-statusline .mj-caption { font-size: 1em; }

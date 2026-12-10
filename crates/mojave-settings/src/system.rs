@@ -87,7 +87,7 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     path_label.set_tooltip_text(Some(&path.display().to_string()));
     let open = widgets::button(Some(Icon::Document), "Open");
     let reveal = widgets::button(Some(Icon::Folder), "Reveal");
-    let actions = widgets::hbox(4);
+    let actions = widgets::hstack(widgets::Gap::Sm);
     actions.append(&open);
     actions.append(&reveal);
     let file_row = row("Config file", &actions, "");
@@ -125,7 +125,7 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     let daemon_state = widgets::label("Checking…", &["mj-dim"]);
     let daemon_detail = widgets::caption("");
     let check = widgets::icon_button(Icon::Refresh, "Check again");
-    let daemon_box = widgets::hbox(6);
+    let daemon_box = widgets::hstack(widgets::Gap::Md);
     daemon_box.append(&daemon_state);
     daemon_box.append(&check);
     let daemon_row = row("mojaved", &daemon_box, "");

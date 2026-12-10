@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk::cairo::{Context, LineCap, LineJoin, Operator};
 use gtk::prelude::*;
 use mojave_core::UiStyle;
+use mojave_core::style::Stroke;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Icon {
@@ -134,12 +135,13 @@ impl Icon {
 }
 
 fn pen(style: UiStyle) -> (f64, LineCap, LineJoin) {
-    match style {
-        UiStyle::Modern => (1.25, LineCap::Butt, LineJoin::Miter),
-        UiStyle::Classic => (1.2, LineCap::Square, LineJoin::Miter),
-        UiStyle::Soft => (1.5, LineCap::Round, LineJoin::Round),
-        UiStyle::Console => (1.1, LineCap::Square, LineJoin::Miter),
-    }
+    let p = style.metrics().icons;
+    let cap = match p.cap {
+        Stroke::Butt => LineCap::Butt,
+        Stroke::Square => LineCap::Square,
+        Stroke::Round => LineCap::Round,
+    };
+    (f64::from(p.stroke_milli_px) / 1000.0, cap, if p.round_join { LineJoin::Round } else { LineJoin::Miter })
 }
 
 fn line(cr: &Context, pts: &[(f64, f64)]) {
@@ -626,11 +628,12 @@ impl IconView {
             draw(cr, c.get(), s);
         });
         crate::widgets::follow_style(&widget, move |w, style| {
-            let px = if style == UiStyle::Soft { (size * 9 + 4) / 8 } else { size };
+            let policy = style.metrics().icons;
+            let px = policy.scaled(size);
             w.set_content_width(px);
             w.set_content_height(px);
             if decorative {
-                w.set_visible(style != UiStyle::Console);
+                w.set_visible(policy.decorative);
             }
             w.queue_draw();
         });

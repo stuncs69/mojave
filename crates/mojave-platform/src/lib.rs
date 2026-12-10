@@ -1,3 +1,7 @@
+mod damage;
+
+pub use damage::{Damage, merge_damage};
+
 use std::fmt;
 use std::path::Path;
 use std::sync::Arc;
@@ -100,18 +104,24 @@ pub trait Audio: Send + Sync {
     }
 }
 
+pub trait RootCanvas: Send {
+    fn present(&mut self, width: u32, height: u32, rgba: &[u8], damage: &[Damage]) -> Result<()>;
+}
+
 pub trait Display: Send + Sync {
     fn brightness(&self) -> Option<f32>;
     fn set_brightness(&self, value: f32) -> Result<()>;
-
-    fn set_wallpaper(&self, path: &Path) -> Result<()>;
 
     fn screen(&self) -> Result<Screen> {
         Err(PlatformError::Unsupported("screen geometry"))
     }
 
-    fn set_root_image(&self, _width: u32, _height: u32, _rgba: &[u8]) -> Result<()> {
+    fn root_canvas(&self) -> Result<Box<dyn RootCanvas>> {
         Err(PlatformError::Unsupported("drawing the desktop background"))
+    }
+
+    fn screen_saver_active(&self) -> Option<bool> {
+        None
     }
 
     fn watch_screen(&self, _on_change: &mut dyn FnMut()) -> Result<()> {

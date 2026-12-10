@@ -1,87 +1,32 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Once;
 use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use mojave_core::UiStyle;
-use mojave_ui::theme::StyleLayers;
+use mojave_ui::css::Sheet;
 use mojave_ui::wallpaper::WallpaperView;
 use mojave_ui::widgets::{console_text, current_style, follow_style, hbox, label, vbox};
 use mojave_ui::{Ctx, Icon, IconView, ThemeController};
 
-const CSS: &str = "
-.mj-greeter-fade {
-  background-image: linear-gradient(to bottom, alpha(@mj_bg, 0.6), alpha(@mj_bg, 0) 42%, alpha(@mj_bg, 0) 72%, alpha(@mj_bg, 0.55));
-}
-.mj-greeter-clock { font-size: 4.6em; font-weight: 200; letter-spacing: -0.02em; font-feature-settings: \"tnum\"; }
-.mj-greeter-date { font-size: 1.15em; color: @mj_fg_muted; }
-.mj-greeter {
-  transition: opacity 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-.mj-greeter-body { padding: 26px 28px 22px; }
-.mj-greeter.mj-greeter-leaving { opacity: 0; transform: translateY(-14px); }
-.mj-greeter-avatar {
-  min-width: 56px;
-  min-height: 56px;
-  border-radius: 9999px;
-  border: 2px solid @mj_accent;
-  color: @mj_accent;
-  font-size: 1.9em;
-  font-weight: 400;
-}
-.mj-greeter-name { font-size: 1.4em; font-weight: 600; }
-window.mojave box.mj-greeter-field {
-  border: 1px solid @mj_border;
-  border-radius: 5px;
-  background-color: @mj_sunken;
-  padding: 3px;
-}
-window.mojave box.mj-greeter-field:focus-within { border-color: @mj_accent; }
-window.mojave box.mj-greeter-field > entry,
-window.mojave box.mj-greeter-field > entry:focus-within { border: none; background: none; min-height: 28px; }
-window.mojave box.mj-greeter-field > button { min-width: 30px; min-height: 28px; padding: 0; border-radius: 3px; }
-@keyframes mj-greeter-shake {
-  0% { transform: translateX(0); }
-  20% { transform: translateX(-9px); }
-  40% { transform: translateX(8px); }
-  60% { transform: translateX(-5px); }
-  80% { transform: translateX(3px); }
-  100% { transform: translateX(0); }
-}
-window.mojave box.mj-greeter-field.mj-shake { animation: mj-greeter-shake 320ms ease-out; }
-.mj-greeter-chip {
-  background-color: alpha(@mj_elevated, 0.88);
-  border: 1px solid @mj_border;
-  border-radius: 6px;
-  padding: 3px;
-}
-.mj-greeter-chip > label { padding: 0 8px; min-height: 24px; }
-.mj-greeter-starting { opacity: 0; transition: opacity 160ms ease-out; }
-.mj-greeter-starting.mj-shown { opacity: 1; }
-window.mojave .mj-greeter-chip > menubutton > button { padding: 0 6px; min-height: 24px; }
-window.mojave .mj-greeter-picker button { padding: 3px 8px; min-height: 24px; }
-";
+use crate::users::User;
 
-const LAYERS: StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
+const SHEET: Sheet = Sheet {
+    name: "mojave-greet",
+    base: include_str!("styles/base.css"),
+    layers: &[
+        (UiStyle::Classic, include_str!("styles/classic.css")),
+        (UiStyle::Soft, include_str!("styles/soft.css")),
+        (UiStyle::Console, include_str!("styles/console.css")),
+    ],
+};
 
 pub const LEAVE: Duration = Duration::from_millis(170);
 const SHAKE: Duration = Duration::from_millis(360);
 
 pub fn install_css(theme: &ThemeController) {
-    static ONCE: Once = Once::new();
-    ONCE.call_once(|| {
-        let Some(display) = gdk::Display::default() else { return };
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        theme.add_style_layers(LAYERS);
-    });
+    theme.add_sheet(SHEET);
 }
 
 pub fn hostname() -> String {
@@ -123,6 +68,55 @@ pub fn align_start_in_console(w: &impl IsA<gtk::Widget>) {
     follow_style(w, |w, s| w.set_halign(if s == UiStyle::Console { gtk::Align::Start } else { gtk::Align::Center }));
 }
 
+pub struct Who {
+    pub root: gtk::Box,
+    pub line: gtk::Box,
+    pub avatar: gtk::Label,
+    pub name: gtk::Label,
+    pub login: gtk::Label,
+}
+
+fn different(user: &User) -> Option<&str> {
+    user.full_name.as_deref().filter(|n| !n.eq_ignore_ascii_case(&user.name))
+}
+
+impl Who {
+    pub fn new() -> Who {
+        let avatar = avatar();
+        avatar.set_margin_bottom(8);
+        let lead = console_text("login:", &["mj-greeter-lead"]);
+        let name = name_label();
+        let name_row = hbox(8);
+        align_start_in_console(&name_row);
+        name_row.append(&lead);
+        name_row.append(&name);
+        let login =
+            gtk::Label::builder().css_classes(["mj-caption"]).wrap(true).justify(gtk::Justification::Center).build();
+        let line = hbox(6);
+        align_start_in_console(&line);
+        line.append(&login);
+        let root = vbox(4);
+        root.append(&avatar);
+        root.append(&name_row);
+        root.append(&line);
+        Who { root, line, avatar, name, login }
+    }
+
+    pub fn show(&self, user: &User) {
+        let console = current_style() == UiStyle::Console;
+        self.avatar.set_text(&initial(user.display_name()));
+        self.avatar.set_visible(!console);
+        let (name, login) = if console {
+            (user.name.clone(), different(user).map(|n| format!("({n})")))
+        } else {
+            (user.display_name().to_owned(), different(user).map(|_| user.name.clone()))
+        };
+        self.name.set_text(&name);
+        self.login.set_text(login.as_deref().unwrap_or_default());
+        self.login.set_visible(login.is_some());
+    }
+}
+
 pub fn chip() -> gtk::Box {
     let chip = hbox(2);
     chip.add_css_class("mj-greeter-chip");
@@ -150,10 +144,10 @@ pub fn keys(pairs: &[(&str, &str)]) -> gtk::Box {
     row
 }
 
-pub fn backdrop(ctx: &Ctx) -> gtk::Overlay {
+pub fn backdrop(ctx: &Ctx, wallpaper: &WallpaperView) -> gtk::Overlay {
     install_css(&ctx.theme);
     let overlay = gtk::Overlay::new();
-    overlay.set_child(Some(&WallpaperView::new(&ctx.theme).widget));
+    overlay.set_child(Some(&wallpaper.widget));
     let fade = vbox(0);
     fade.add_css_class("mj-greeter-fade");
     fade.set_can_target(false);
@@ -169,7 +163,7 @@ pub struct Card {
 
 impl Card {
     pub fn new(classic_title: String, console_title: String) -> Card {
-        let title = label("", &["mj-greeter-title"]);
+        let title = label("", &["mj-header", "mj-greeter-title"]);
         follow_style(&title, move |t, s| match s {
             UiStyle::Classic => {
                 t.set_text(&classic_title);

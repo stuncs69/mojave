@@ -49,6 +49,9 @@ impl Ctx {
         let notifier = Notifier::new(limit);
         notifier.0.store.borrow_mut().do_not_disturb = config.get().notifications.do_not_disturb;
         let feed = Feed::new(platform.clone());
+        theme.set_animations(config.get().appearance.animations);
+        let animated = theme.clone();
+        config.connect_changed(move |c| animated.set_animations(c.appearance.animations));
         Ctx(Rc::new(CtxInner { platform, theme, config, notifier, clock, feed, preview, host: RefCell::new(None) }))
     }
 

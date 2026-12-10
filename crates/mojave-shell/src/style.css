@@ -1,0 +1,62 @@
+.mj-statusbar {
+  padding: 0 $sp_md;
+  background-color: @mj_surface;
+  border-bottom: $bd_divider solid @mj_border;
+  box-shadow: $bevel_raised;
+}
+.mj-statusbar > box { min-height: 0; }
+window.mojave .mj-statusbar button.mj-bar-item,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button {
+  min-height: $h_compact;
+  min-width: 0;
+  padding: 0 $sp_md;
+  border: none;
+  border-radius: $r_control;
+  background-color: transparent;
+  box-shadow: none;
+  color: @mj_fg;
+  $transition
+}
+window.mojave .mj-statusbar button.mj-bar-item:hover,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:hover { background-color: @mj_hover; }
+window.mojave .mj-statusbar button.mj-bar-item:checked,
+window.mojave .mj-statusbar menubutton.mj-bar-item > button:checked { background-color: @mj_active; }
+window.mojave .mj-statusbar button.mj-icon-button { padding: 0 $sp_sm; min-width: $h_compact; }
+window.mojave .mj-statusbar button.mj-icon-button.mj-attention { color: @mj_accent; }
+.mj-bar-tag { color: @mj_fg_dim; }
+
+window.mojave .mj-statusbar button.mj-ws {
+  min-width: $h_compact;
+  min-height: $h_compact;
+  padding: 0;
+  font-size: $fs_caption;
+  color: @mj_fg_dim;
+}
+window.mojave .mj-statusbar button.mj-ws.occupied { color: @mj_fg; }
+window.mojave .mj-statusbar button.mj-ws.focused { background-color: @mj_accent; color: @mj_accent_fg; }
+window.mojave .mj-statusbar button.mj-ws.urgent { box-shadow: inset 0 -2px @mj_accent; }
+
+window.mojave .mj-statusbar button.mj-win { min-height: $h_compact; padding: 0 $sp_md; color: @mj_fg_muted; }
+window.mojave .mj-statusbar button.mj-win.focused { color: @mj_fg; box-shadow: inset 0 -2px @mj_accent; }
+
+window.mojave popover.mj-bar-popover > contents { padding: 0; }
+
+.mj-switcher { padding: $sp_md; }
+.mj-switcher list { background: transparent; }
+.mj-switcher row { padding: $sp_md $sp_lg; border-radius: $r_control; $transition }
+.mj-switcher row:selected { $sel }
+.mj-switcher row:selected .mj-caption { color: $sel_dim; }
+.mj-switcher-head { margin: -$sp_md -$sp_md $sp_md -$sp_md; }
+
+.mj-shortcuts-body { padding: $sp_xs $page_pad_x $page_pad_x $page_pad_x; }
+.mj-shortcuts .mj-row { min-height: $h_list; padding: $sp_xs $sp_md $sp_xs $sp_lg; }
+.mj-shortcuts .mj-kbd { min-height: 16px; padding: 0 $sp_sm; }
+
+.mj-window {
+  background-color: @mj_surface;
+  border-style: solid;
+  border-color: @mj_border;
+  box-shadow: $box_window;
+}
+.mj-window.focused { border-color: @mj_accent; }
+.mj-window.monocle { border-radius: 0; border-color: transparent; box-shadow: none; }

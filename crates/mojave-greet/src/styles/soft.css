@@ -1,14 +1,4 @@
 .mj-greeter-clock { font-weight: 300; letter-spacing: -0.03em; }
-
-window.mojave .mj-greeter {
-  border: none;
-  border-radius: 18px;
-  background-color: @mj_elevated;
-  box-shadow: 0 18px 44px -14px alpha(black, 0.5), 0 2px 6px alpha(black, 0.08);
-  transition: opacity 200ms cubic-bezier(0.2, 0.7, 0.2, 1), transform 200ms cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-.mj-greeter-body { padding: 30px 30px 26px; }
-
 .mj-greeter-avatar {
   min-width: 72px;
   min-height: 72px;
@@ -16,53 +6,17 @@ window.mojave .mj-greeter {
   background-color: @mj_accent;
   color: @mj_accent_fg;
   font-size: 2.3em;
-  font-weight: 500;
+  font-weight: $w_emphasis;
 }
-.mj-greeter-name { font-size: 1.5em; letter-spacing: -0.025em; }
-
+.mj-greeter-name { letter-spacing: -0.025em; }
 window.mojave box.mj-greeter-field {
+  padding: $sp_xs $sp_xs $sp_xs $sp_xl;
   border: none;
-  border-radius: 9999px;
-  background-color: @mj_sunken;
-  padding: 3px 3px 3px 12px;
-  transition: box-shadow 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-window.mojave box.mj-greeter-field:focus-within { box-shadow: 0 0 0 3px @mj_accent_soft; }
-window.mojave box.mj-greeter-field > entry,
-window.mojave box.mj-greeter-field > entry:focus-within {
-  min-height: 30px;
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: none;
+  border-radius: $r_round;
   box-shadow: none;
 }
-window.mojave box.mj-greeter-field > button {
-  min-width: 30px;
-  min-height: 30px;
-  border: none;
-  border-radius: 9999px;
-}
-
-.mj-greeter-chip {
-  border: none;
-  border-radius: 9999px;
-  background-color: alpha(@mj_elevated, 0.92);
-  box-shadow: 0 10px 28px -12px alpha(black, 0.45);
-  padding: 4px;
-}
-.mj-greeter-chip > label { padding: 0 12px; min-height: 32px; }
-window.mojave .mj-greeter-chip button {
-  min-height: 32px;
-  padding: 0 14px;
-  border: none;
-  border-radius: 9999px;
-  transition: background-color 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
-}
-window.mojave .mj-greeter-chip button.mj-icon-button { min-width: 32px; padding: 0; }
-window.mojave .mj-greeter-chip > menubutton > button { padding: 0 14px; min-height: 32px; }
-window.mojave .mj-greeter-chip button:focus-visible { outline: 2px solid @mj_accent; outline-offset: 2px; }
-
-window.mojave .mj-greeter-picker button { border-radius: 10px; min-height: 32px; padding: 0 12px; }
-
-.mj-greeter-starting { transition: opacity 200ms cubic-bezier(0.2, 0.7, 0.2, 1); }
+window.mojave box.mj-greeter-field:focus-within { box-shadow: 0 0 0 3px @mj_accent_soft; }
+window.mojave box.mj-greeter-field > button { border-radius: $r_round; }
+.mj-greeter-chip { border: none; border-radius: $r_round; }
+.mj-greeter-chip button { border-radius: $r_round; }
+window.mojave .mj-greeter-picker button { border-radius: $r_control; }

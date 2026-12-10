@@ -1,0 +1,75 @@
+THIRD-PARTY NOTICES
+===================
+
+Mojave's own code is licensed under BSD-2-Clause. The crate mojave-theme additionally
+contains a native Rust port of artwork and rendering code from the project below, so it is
+licensed as "BSD-2-Clause AND MIT".
+
+ASCII Magic (ascii-magic-art)
+-----------------------------
+Repository: https://github.com/kailashsr38/ascii-magic-art
+Commit:     b324cb0c60b38cadbf02659b1d3d9d6af2d0a4e1
+
+Scenes ported (identifier: name):
+  fuji-dawn-lake:        Fuji Dawn Lake
+  harbour-neon-skyline:  Neon Harbour Ferry
+  redwood-forest-light:  Redwood Forest Light
+  cliff-village-sea:     Whitewashed Cliff Village
+
+Upstream source files ported from:
+  pieces/fuji-dawn-lake.js
+  pieces/harbour-neon-skyline.js
+  pieces/redwood-forest-light.js
+  pieces/cliff-village-sea.js
+  lib/kit.js        (mulberry32 rng, hash/noise/fbm, clamp/lerp/smooth, KEYS)
+  lib/scene.js      (Canvas, mist, person, balance, fitPalette, encoder)
+  runtime/canvas.js (paintTone halftone renderer, maskFor, brighten, level ink values)
+
+Mojave's code lives in crates/mojave-theme/src/scene/ and crates/mojave-theme/src/wallpaper.rs.
+
+Upstream NOTICE statement (relevant part):
+  The code and pieces in this package are released under the MIT License (see LICENSE),
+  with one exception: pieces/ocean-sunset.js and pieces/starry-ridge.js, halftone renderings
+  of photographs published on Unsplash under the Unsplash License. Those two pieces are
+  not used or ported by Mojave; the four scenes listed above are covered by the MIT License.
+
+Mojave's adaptations:
+  - A native Rust port: no JavaScript runs at runtime. Geometry, palettes, glyph levels and
+    per-frame animation follow the upstream pieces; arithmetic uses f64 with f32 canvas
+    storage to match the original numerics.
+  - Deterministic nearest-colour lookup: the upstream encoder memoises palette lookups in a
+    cache that persists across frames. Mojave seeds the same 15-bit bucket table once per
+    lighting, by scanning the scene at time zero in scan order, and resolves every other
+    colour with an exact nearest-colour search memoised by its full 24-bit value. A frame
+    depends only on the scene, lighting and time, and static areas never change colour
+    between frames.
+  - A phase lighting hook: each scene resolves a Lighting value (its colours and scene-specific
+    parameters such as sun or moon, stars, lit-window fraction) from the phase state and sun,
+    caches the static layer per quantised lighting, and blends two lightings during a phase
+    transition. The upstream lighting is the scene's native phase; the other phases are
+    Mojave's own lighting of the same composition.
+  - An incremental halftone raster: the paintTone renderer (percentile stretch, Bayer-4
+    dithered dot sizes, anti-aliased dot masks) redraws only the dots whose size or colour
+    changed and reports the dirty rectangle.
+
+MIT License
+
+Copyright (c) 2026 ASCII Magic (ascii-magic.com)
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

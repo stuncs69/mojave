@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use mojave_core::system::{Geometry, Monitor, Screen};
 
+use crate::damage::Damage;
 use crate::{PlatformError, Result};
 
 type Display = c_void;
@@ -27,6 +28,7 @@ const SUCCESS: c_int = 0;
 const RR_SCREEN_CHANGE_NOTIFY_MASK: c_int = 1;
 const RR_CRTC_CHANGE_NOTIFY_MASK: c_int = 2;
 const RR_OUTPUT_CHANGE_NOTIFY_MASK: c_int = 4;
+const SCREEN_SAVER_ON: c_int = 1;
 
 #[repr(C)]
 struct XImage {
@@ -187,8 +189,12 @@ struct Xlib {
     window_attributes: unsafe extern "C" fn(*mut Display, Window, *mut XWindowAttributes) -> c_int,
     class_hint: unsafe extern "C" fn(*mut Display, Window, *mut XClassHint) -> c_int,
     next_event: unsafe extern "C" fn(*mut Display, *mut XEvent) -> c_int,
+    selection_owner: unsafe extern "C" fn(*mut Display, Atom) -> Window,
+    free_pixmap: unsafe extern "C" fn(*mut Display, c_ulong) -> c_int,
+    clear_area: unsafe extern "C" fn(*mut Display, Window, c_int, c_int, c_uint, c_uint, c_int) -> c_int,
     rr: Option<Randr>,
     xss: Option<Xss>,
+    shm: Option<Shm>,
 }
 
 struct Randr {
@@ -202,6 +208,43 @@ struct Randr {
 struct Xss {
     alloc: unsafe extern "C" fn() -> *mut ScreenSaverInfo,
     query: unsafe extern "C" fn(*mut Display, Window, *mut ScreenSaverInfo) -> c_int,
+}
+
+#[repr(C)]
+struct ShmSegmentInfo {
+    shmseg: c_ulong,
+    shmid: c_int,
+    shmaddr: *mut c_char,
+    read_only: c_int,
+}
+
+struct Shm {
+    query: unsafe extern "C" fn(*mut Display) -> c_int,
+    create_image: unsafe extern "C" fn(
+        *mut Display,
+        *mut c_void,
+        c_uint,
+        c_int,
+        *mut c_char,
+        *mut ShmSegmentInfo,
+        c_uint,
+        c_uint,
+    ) -> *mut XImage,
+    attach: unsafe extern "C" fn(*mut Display, *mut ShmSegmentInfo) -> c_int,
+    detach: unsafe extern "C" fn(*mut Display, *mut ShmSegmentInfo) -> c_int,
+    put_image: unsafe extern "C" fn(
+        *mut Display,
+        c_ulong,
+        *mut c_void,
+        *mut XImage,
+        c_int,
+        c_int,
+        c_int,
+        c_int,
+        c_uint,
+        c_uint,
+        c_int,
+    ) -> c_int,
 }
 
 unsafe fn library(name: &CStr) -> Option<*mut c_void> {
@@ -244,6 +287,15 @@ unsafe fn load() -> Option<Xlib> {
         let xss = library(c"libXss.so.1").and_then(|h| {
             Some(Xss { alloc: symbol(h, c"XScreenSaverAllocInfo")?, query: symbol(h, c"XScreenSaverQueryInfo")? })
         });
+        let shm = library(c"libXext.so.6").and_then(|h| {
+            Some(Shm {
+                query: symbol(h, c"XShmQueryExtension")?,
+                create_image: symbol(h, c"XShmCreateImage")?,
+                attach: symbol(h, c"XShmAttach")?,
+                detach: symbol(h, c"XShmDetach")?,
+                put_image: symbol(h, c"XShmPutImage")?,
+            })
+        });
         Some(Xlib {
             open: symbol(x, c"XOpenDisplay")?,
             close: symbol(x, c"XCloseDisplay")?,
@@ -274,8 +326,12 @@ unsafe fn load() -> Option<Xlib> {
             window_attributes: symbol(x, c"XGetWindowAttributes")?,
             class_hint: symbol(x, c"XGetClassHint")?,
             next_event: symbol(x, c"XNextEvent")?,
+            selection_owner: symbol(x, c"XGetSelectionOwner")?,
+            free_pixmap: symbol(x, c"XFreePixmap")?,
+            clear_area: symbol(x, c"XClearArea")?,
             rr,
             xss,
+            shm,
         })
     }
 }
@@ -486,7 +542,7 @@ struct Layout {
     masks: [c_ulong; 3],
 }
 
-fn pack(rgba: &[u8], l: Layout, out: &mut [u8]) -> bool {
+fn pack_rect(rgba: &[u8], l: Layout, r: Damage, out: &mut [u8]) -> bool {
     let bytes = match l.bits_per_pixel {
         16 => 2,
         24 => 3,
@@ -494,12 +550,31 @@ fn pack(rgba: &[u8], l: Layout, out: &mut [u8]) -> bool {
         _ => return false,
     };
     let (width, height, stride) = (l.width, l.height, l.stride);
-    if stride < width * bytes || out.len() < stride * height || rgba.len() < width * height * 4 {
+    let (x0, y0, x1, y1) =
+        (r.x as usize, r.y as usize, r.x as usize + r.width as usize, r.y as usize + r.height as usize);
+    if x1 > width
+        || y1 > height
+        || stride < width * bytes
+        || out.len() < stride * height
+        || rgba.len() < width * height * 4
+    {
         return false;
     }
-    for y in 0..height {
-        let src = &rgba[y * width * 4..(y + 1) * width * 4];
-        let dst = &mut out[y * stride..y * stride + width * bytes];
+    let plain = l.masks == [0xff0000, 0x00ff00, 0x0000ff] && bytes >= 3;
+    for y in y0..y1 {
+        let src = &rgba[(y * width + x0) * 4..(y * width + x1) * 4];
+        let dst = &mut out[y * stride + x0 * bytes..y * stride + x1 * bytes];
+        if plain {
+            for (p, d) in src.as_chunks::<4>().0.iter().zip(dst.chunks_exact_mut(bytes)) {
+                match (l.lsb_first, bytes) {
+                    (true, 4) => d.copy_from_slice(&[p[2], p[1], p[0], 0]),
+                    (true, _) => d.copy_from_slice(&[p[2], p[1], p[0]]),
+                    (false, 4) => d.copy_from_slice(&[0, p[0], p[1], p[2]]),
+                    (false, _) => d.copy_from_slice(&[p[0], p[1], p[2]]),
+                }
+            }
+            continue;
+        }
         for (p, d) in src.as_chunks::<4>().0.iter().zip(dst.chunks_exact_mut(bytes)) {
             let v = pixel(p[0], p[1], p[2], l.masks);
             let le = v.to_le_bytes();
@@ -515,82 +590,9 @@ fn pack(rgba: &[u8], l: Layout, out: &mut [u8]) -> bool {
     true
 }
 
-pub fn set_root_image(width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
-        return Err(PlatformError::Command(format!("wallpaper buffer doesn't match {width}x{height}")));
-    }
-    let c = Conn::open()?;
-    let x = c.x;
-    let depth = unsafe { (x.default_depth)(c.dpy, c.screen) };
-    let visual = unsafe { (x.default_visual)(c.dpy, c.screen) };
-    let image =
-        unsafe { (x.create_image)(c.dpy, visual, depth as c_uint, ZPIXMAP, 0, ptr::null_mut(), width, height, 32, 0) };
-    if image.is_null() {
-        return Err(PlatformError::Command("XCreateImage failed".into()));
-    }
-    let (stride, bpp, masks) = unsafe {
-        (
-            (*image).bytes_per_line as usize,
-            (*image).bits_per_pixel as usize,
-            [(*image).red_mask, (*image).green_mask, (*image).blue_mask],
-        )
-    };
-    let size = stride * height as usize;
-    let data = unsafe { libc::malloc(size) }.cast::<u8>();
-    if data.is_null() {
-        unsafe { (x.destroy_image)(image) };
-        return Err(PlatformError::Command("out of memory for the wallpaper".into()));
-    }
-    unsafe {
-        (*image).data = data.cast();
-        (*image).byte_order = if cfg!(target_endian = "little") { LSB_FIRST } else { 1 };
-    }
-    let out = unsafe { std::slice::from_raw_parts_mut(data, size) };
-    let layout = Layout {
-        width: width as usize,
-        height: height as usize,
-        bits_per_pixel: bpp,
-        stride,
-        lsb_first: cfg!(target_endian = "little"),
-        masks,
-    };
-    if !pack(rgba, layout, out) {
-        unsafe { (x.destroy_image)(image) };
-        return Err(PlatformError::Command(format!("unsupported X visual: depth {depth}, {bpp} bits per pixel")));
-    }
+mod canvas;
 
-    let pixmap = unsafe { (x.create_pixmap)(c.dpy, c.root, width, height, depth as c_uint) };
-    let gc = unsafe { (x.create_gc)(c.dpy, pixmap, 0, ptr::null_mut()) };
-    unsafe {
-        (x.put_image)(c.dpy, pixmap, gc, image, 0, 0, 0, 0, width, height);
-        (x.free_gc)(c.dpy, gc);
-        (x.destroy_image)(image);
-    }
-    if let Err(e) = c.sync() {
-        return Err(PlatformError::Command(format!("drawing the wallpaper: {e}")));
-    }
-
-    let (xroot, esetroot) = (c.atom(c"_XROOTPMAP_ID"), c.atom(c"ESETROOT_PMAP_ID"));
-    let pixmap_of =
-        |atom| c.longs(c.root, atom).filter(|(kind, _)| *kind == XA_PIXMAP).and_then(|(_, v)| v.first().copied());
-    if let (Some(old), Some(old_e)) = (pixmap_of(xroot), pixmap_of(esetroot))
-        && old == old_e
-        && old != pixmap
-    {
-        unsafe { (x.kill_client)(c.dpy, old) };
-    }
-    let value: c_ulong = pixmap;
-    unsafe {
-        for atom in [xroot, esetroot] {
-            (x.change_property)(c.dpy, c.root, atom, XA_PIXMAP, 32, PROP_MODE_REPLACE, (&raw const value).cast(), 1);
-        }
-        (x.set_background_pixmap)(c.dpy, c.root, pixmap);
-        (x.clear_window)(c.dpy, c.root);
-    }
-    let _ = c.sync();
-    unsafe { (x.set_close_down_mode)(c.dpy, RETAIN_PERMANENT) };
-    Ok(())
-}
+pub use canvas::canvas;
 
 #[allow(clippy::useless_conversion)]
 fn wide(v: c_ulong) -> u64 {
@@ -697,12 +699,24 @@ pub fn idle_time() -> Option<Duration> {
     ok.then(|| Duration::from_millis(unsafe { (*idle.info).idle }))
 }
 
+pub fn screen_saver_active() -> Option<bool> {
+    let idle = IDLE.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+    let xss = idle.conn.x.xss.as_ref()?;
+    let ok = unsafe { (xss.query)(idle.conn.dpy, idle.conn.root, idle.info) } != 0;
+    ok.then(|| unsafe { (*idle.info).state } == SCREEN_SAVER_ON)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const RGB888: [c_ulong; 3] = [0xff0000, 0x00ff00, 0x0000ff];
+
     const RGB565: [c_ulong; 3] = [0xf800, 0x07e0, 0x001f];
+
+    fn pack(rgba: &[u8], l: Layout, out: &mut [u8]) -> bool {
+        pack_rect(rgba, l, Damage::full(l.width as u32, l.height as u32), out)
+    }
 
     #[test]
     fn packs_truecolor_pixels_in_server_byte_order() {
@@ -748,6 +762,23 @@ mod tests {
     }
 
     #[test]
+    fn packs_only_the_requested_rectangle() {
+        let layout = Layout { width: 4, height: 3, bits_per_pixel: 32, stride: 16, lsb_first: true, masks: RGB888 };
+        let rgba: Vec<u8> = (0..12u8).flat_map(|i| [i, i, i, 255]).collect();
+        let mut out = vec![0xee; 48];
+        assert!(pack_rect(&rgba, layout, Damage { x: 1, y: 1, width: 2, height: 2 }, &mut out));
+        for y in 0..3usize {
+            for x in 0..4usize {
+                let inside = (1..3).contains(&x) && (1..3).contains(&y);
+                let expect =
+                    if inside { [(y * 4 + x) as u8, (y * 4 + x) as u8, (y * 4 + x) as u8, 0] } else { [0xee; 4] };
+                assert_eq!(&out[y * 16 + x * 4..y * 16 + x * 4 + 4], &expect, "({x},{y})");
+            }
+        }
+        assert!(!pack_rect(&rgba, layout, Damage { x: 3, y: 0, width: 2, height: 1 }, &mut out), "outside the image");
+    }
+
+    #[test]
     fn render_nodes_must_exist_and_open() {
         let dir = std::env::temp_dir().join(format!("mojave-dri-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -771,11 +802,14 @@ mod tests {
         assert!(!screen.monitors.is_empty());
         let (w, h) = (screen.width, screen.height);
         let rgba: Vec<u8> = (0..w * h).flat_map(|_| [0x20, 0x40, 0x60, 0xff]).collect();
-        set_root_image(w, h, &rgba).unwrap();
+        let mut canvas = canvas().unwrap();
+        canvas.present(w, h, &rgba, &[Damage::full(w, h)]).unwrap();
         let first = root_pixmap().unwrap().expect("_XROOTPMAP_ID set");
-        set_root_image(w, h, &rgba).unwrap();
+        canvas.present(w, h, &rgba, &[Damage { x: 1, y: 1, width: 4, height: 4 }]).unwrap();
+        assert_eq!(root_pixmap().unwrap(), Some(first), "frames reuse one pixmap");
+        canvas.present(w / 2, h / 2, &rgba[..(w / 2 * h / 2 * 4) as usize], &[]).unwrap();
         let second = root_pixmap().unwrap().expect("_XROOTPMAP_ID set");
-        assert_ne!(first, second, "a new pixmap replaces the old one");
+        assert_ne!(first, second, "a new size gets a new pixmap");
         assert!(client_windows().is_ok());
     }
 }

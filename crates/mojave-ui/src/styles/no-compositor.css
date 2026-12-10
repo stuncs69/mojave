@@ -5,22 +5,18 @@ popover.background {
 }
 popover > contents,
 popover.menu > contents,
-popover.background > contents {
+popover.background > contents,
+tooltip,
+tooltip.background {
   margin: 0;
+  border: 1px solid @mj_border_strong;
   border-radius: 0;
-  box-shadow: none;
+  box-shadow: $bevel_raised;
 }
 popover > arrow,
 popover.background > arrow {
   min-width: 0;
   min-height: 0;
   border: none;
-  box-shadow: none;
-}
-
-tooltip,
-tooltip.background {
-  margin: 0;
-  border-radius: 0;
   box-shadow: none;
 }

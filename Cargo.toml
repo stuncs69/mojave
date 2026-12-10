@@ -27,6 +27,7 @@ toml = "1"
 libc = "0.2"
 async-channel = "2"
 png = "0.18"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 clap = { version = "4", features = ["derive"] }
 sysinfo = { version = "0.40", default-features = false, features = ["system", "disk", "network", "component"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros", "signal", "fs", "process"] }

@@ -1,13 +1,4 @@
-.mj-launcher-search { min-height: 22px; padding: 0 8px; border-bottom-color: @mj_border_strong; }
-.mj-launcher-prompt { color: @mj_accent; font-weight: 600; }
 window.mojave .mj-launcher-search entry,
-window.mojave .mj-launcher-search entry:focus-within {
-  min-height: 20px;
-  padding: 0;
-  border: none;
-  background-color: transparent;
-  font-size: 1em;
-}
-window.mojave .mj-launcher-list { padding: 2px 0; }
-window.mojave .mj-launcher-list > row { min-height: 20px; padding: 0 8px; border-radius: 0; }
+window.mojave .mj-launcher-search entry:focus-within { font-size: 1em; }
+window.mojave .mj-launcher-list { padding: $sp_sm 0; }
 window.mojave .mj-launcher-list > row:selected .mj-kbd { color: @mj_surface; }

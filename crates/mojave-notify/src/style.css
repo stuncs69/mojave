@@ -1,33 +1,46 @@
+.mj-notification {
+  padding: $sp_lg $sp_xl;
+  background-color: @mj_elevated;
+  border: $bd_float solid @mj_border_strong;
+  border-radius: $r_panel;
+  box-shadow: $box_float;
+}
+.mj-notification.critical { border-color: @mj_accent; }
+.mj-notification .mj-heading { font-weight: $w_heading; }
+.mj-notification.strip .mj-notify-text { margin: $sp_md $sp_lg 0 $sp_lg; }
+.mj-notification.strip .mj-notify-head { margin: 0; }
+
 window.mojave .mj-notification button.mj-notify-close {
-  min-width: 18px;
-  min-height: 18px;
-  margin: -2px -4px -2px 0;
+  min-width: $h_compact;
+  min-height: $h_compact;
+  margin: -$sp_xs -$sp_sm -$sp_xs 0;
   color: @mj_fg_dim;
 }
 window.mojave .mj-notification button.mj-notify-close:hover { color: @mj_fg; }
+window.mojave .mj-notification.strip button.mj-notify-close { margin: 0; }
 
 .mj-notification.critical .mj-notify-glyph { color: @mj_accent; }
 
-window.mojave .mj-notify-actions { margin-top: 4px; }
-window.mojave .mj-notify-actions button { min-height: 22px; }
+window.mojave .mj-notify-actions { margin-top: $sp_sm; }
 
 .mj-notification.compact {
+  padding: $sp_md $sp_xl;
   background-color: transparent;
   border: none;
-  border-bottom: 1px solid @mj_border;
+  border-bottom: $bd_divider solid @mj_border;
   border-radius: 0;
-  padding: 6px 10px;
+  box-shadow: none;
 }
 .mj-notification.compact.unseen { box-shadow: inset 2px 0 @mj_accent; }
 
-.mj-notify-history .mj-section { margin: 8px 10px 2px 10px; }
+.mj-notify-history .mj-section { margin: $sp_lg $sp_xl $sp_xs $sp_xl; }
 
 window.mojave button.mj-notify-dnd:checked .mj-icon { color: @mj_accent; }
 
 .mj-notify-banner {
-  padding: 4px 10px;
+  padding: $sp_sm $sp_xl;
   background-color: @mj_sunken;
-  border-bottom: 1px solid @mj_border;
+  border-bottom: $bd_divider solid @mj_border;
 }
 .mj-notify-banner .mj-icon { color: @mj_fg_muted; }
 
@@ -40,5 +53,6 @@ window.mojave popover.mj-notify-host > contents {
   margin: 0;
 }
 
-.mj-osd { padding: 2px 4px; }
+.mj-osd { padding: $sp_xs $sp_sm; }
 .mj-osd .mj-icon { color: @mj_fg_dim; }
+.mj-osd-tag { color: @mj_fg_dim; }

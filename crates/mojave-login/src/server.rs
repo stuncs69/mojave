@@ -6,6 +6,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use mojave_core::greet::{self, ErrorType, GreetRequest, GreetResponse, PowerAction, SOCKET_ENV};
+use mojave_core::profile::{PROFILE_DIR, PROFILE_DIR_ENV};
 use mojave_core::unlock::SOCKET_ENV as UNLOCK_ENV;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixListener;
@@ -16,6 +17,7 @@ use tokio::task::JoinHandle;
 
 use crate::Options;
 use crate::auth::{self, AuthCmd, AuthEvent, AuthHandle, AuthMode};
+use crate::profiles::Store;
 use crate::unlock::{self, Checker};
 use crate::utmp;
 use crate::worker::{self, Account, WorkerSpec};
@@ -263,6 +265,32 @@ impl Daemon {
         format!(":{}", self.opts.config.display)
     }
 
+    fn profile_dir(&self) -> PathBuf {
+        if self.opts.dev { self.opts.run_dir.join("profiles") } else { PathBuf::from(PROFILE_DIR) }
+    }
+
+    fn profile_store(&self) -> Option<Store> {
+        let owner = if self.opts.dev {
+            None
+        } else {
+            match worker::account(&self.opts.config.greeter_user) {
+                Ok(a) => Some((0, a.gid)),
+                Err(e) => {
+                    log(format!("login appearance store: greeter user {}: {e}", self.opts.config.greeter_user));
+                    return None;
+                }
+            }
+        };
+        let store = Store::new(self.profile_dir(), owner);
+        match store.prepare() {
+            Ok(()) => Some(store),
+            Err(e) => {
+                log(format!("login appearance store {}: {e}", store.dir().display()));
+                None
+            }
+        }
+    }
+
     fn prepare(&self) -> io::Result<()> {
         let dir = &self.opts.run_dir;
         let mode = if self.opts.dev { 0o700 } else { 0o755 };
@@ -271,6 +299,7 @@ impl Daemon {
         }
         fs::DirBuilder::new().recursive(true).mode(mode).create(dir)?;
         fs::set_permissions(dir, fs::Permissions::from_mode(mode))?;
+        let _ = self.profile_store();
         if self.opts.dev {
             let sessions = dir.join("xsessions");
             fs::create_dir_all(&sessions)?;
@@ -414,6 +443,7 @@ impl Daemon {
                     .env("MOJAVE_SESSION_DIRS", run_dir.join("xsessions"))
                     .env("MOJAVE_GREET_STATE", run_dir.join("greeter.toml"))
                     .env(STYLE_ENV, self.opts.config.style.id())
+                    .env(PROFILE_DIR_ENV, self.profile_dir())
                     .env_remove(NOTICE_ENV);
                 if let Some(n) = &notice {
                     c.env(NOTICE_ENV, n);
@@ -432,6 +462,7 @@ impl Daemon {
                     ("XDG_RUNTIME_DIR".into(), path(&runtime)),
                     ("HOME".into(), path(&a.home)),
                     (STYLE_ENV.into(), self.opts.config.style.id().into()),
+                    (PROFILE_DIR_ENV.into(), path(&self.profile_dir())),
                 ];
                 if let Some(scale) = self.opts.config.scale() {
                     env.push(("GDK_SCALE".into(), scale.to_string()));
@@ -656,7 +687,7 @@ impl Daemon {
         let path = self.unlock_path();
         let checker = if self.opts.dev { Checker::Mock(DEV_PASSWORD.into()) } else { Checker::Pam };
         let session = unlock::Session { uid, user: user.to_owned(), tty: self.display() };
-        match unlock::Service::bind(&path, session, checker, self.opts.auth_failure_delay) {
+        match unlock::Service::bind(&path, session, checker, self.opts.auth_failure_delay, self.profile_store()) {
             Ok(service) => Some((service, (UNLOCK_ENV.to_owned(), path.display().to_string()))),
             Err(e) => {
                 log(format!("unlock service {}: {e}; the lock screen falls back to slock", path.display()));

@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod config;
 pub mod pam;
+pub mod profiles;
 mod server;
 pub mod unlock;
 pub mod utmp;

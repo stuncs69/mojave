@@ -12,7 +12,6 @@ use mojave_ui::Ctx;
 use crate::{Ages, card};
 
 const WIDTH: i32 = 340;
-const TRANSITION_MS: u32 = 150;
 
 const GRACE: Duration = Duration::from_millis(1500);
 
@@ -90,7 +89,7 @@ impl State {
         let (card, countdown) = self.card(n);
         let revealer = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(crate::transition_ms(&self.ctx, TRANSITION_MS))
+            .transition_duration(self.ctx.theme.reveal_ms())
             .child(&card)
             .build();
         let weak_state = Rc::downgrade(self);

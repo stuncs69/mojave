@@ -9,15 +9,17 @@ use mojave_core::UiStyle;
 use mojave_core::greet::{GreetRequest, GreetResponse, PowerAction};
 use mojave_platform::desktop_entry::{self, SessionEntry};
 use mojave_ui::widgets::{
-    button, console_text, current_style, follow_style, hbox, icon_button, icon_button_text, label, spacer, vbox,
+    Dialog, DialogLayout, console_text, current_style, follow_style, hbox, icon_button, icon_button_text, label,
+    spacer, vbox,
 };
 use mojave_ui::{Ctx, Icon, IconView};
 
+use crate::appearance::Looks;
 use crate::backend::Backend;
 use crate::flow::{Effect, Flow};
 use crate::state::GreeterState;
 use crate::users::User;
-use crate::widgets::{self, Card, Clock, Field, LEAVE, Message};
+use crate::widgets::{self, Card, Clock, Field, LEAVE, Message, Who};
 
 const STARTING: Duration = Duration::from_millis(350);
 
@@ -28,25 +30,25 @@ pub struct GreeterOptions {
     pub state_path: Option<PathBuf>,
     pub hint: Option<String>,
     pub notice: Option<String>,
+    pub initial_user: usize,
 }
 
 struct Identity {
-    avatar: gtk::Label,
-    name: gtk::Label,
-    login: gtk::Label,
+    who: Who,
     switch: gtk::MenuButton,
 }
 
 struct Power {
     stack: gtk::Stack,
-    confirm_label: gtk::Label,
-    confirm: [gtk::Button; 2],
+    dialog: Dialog,
     pending: Cell<Option<PowerAction>>,
+    first: gtk::Button,
 }
 
 struct Inner {
     backend: Rc<dyn Backend>,
     flow: RefCell<Flow>,
+    looks: Rc<Looks>,
     users: Vec<User>,
     sessions: Vec<SessionEntry>,
     state_path: Option<PathBuf>,
@@ -154,17 +156,14 @@ impl Inner {
     fn show_identity(&self) {
         let id = &self.identity;
         let Some(user) = self.selected_user() else {
-            id.avatar.set_visible(false);
-            id.name.set_text("No user accounts found");
-            id.login.set_text("Add an account, then restart mojave-login.");
+            id.who.avatar.set_visible(false);
+            id.who.name.set_text("No user accounts found");
+            id.who.login.set_text("Add an account, then restart mojave-login.");
+            id.who.login.set_visible(true);
             id.switch.set_visible(false);
             return;
         };
-        id.avatar.set_text(&widgets::initial(user.display_name()));
-        id.avatar.set_visible(current_style() != UiStyle::Console);
-        id.name.set_text(user.display_name());
-        id.login.set_text(if user.full_name.is_some() { user.name.as_str() } else { "" });
-        id.login.set_visible(user.full_name.is_some());
+        id.who.show(user);
         id.switch.set_visible(self.users.len() > 1);
     }
 
@@ -202,6 +201,7 @@ impl Inner {
             return;
         }
         self.user.set(i);
+        self.looks.show(Some(i));
         self.show_identity();
         self.reset();
     }
@@ -227,6 +227,24 @@ impl Inner {
             self.flow.borrow_mut().answer(text)
         };
         self.apply(effects);
+    }
+
+    fn shortcut(self: &Rc<Self>, key: gtk::gdk::Key) -> bool {
+        use gtk::gdk::Key;
+        match key {
+            Key::Escape => {
+                self.cancel();
+                self.field.entry.grab_focus();
+            }
+            Key::F1 if self.sessions.len() > 1 => self.session_button.popup(),
+            Key::F2 if self.users.len() > 1 => self.identity.switch.popup(),
+            Key::F10 => {
+                self.power.stack.set_visible_child_name("buttons");
+                self.power.first.grab_focus();
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn cancel(self: &Rc<Self>) {
@@ -322,19 +340,15 @@ impl Inner {
     fn confirm_power(&self, action: PowerAction) {
         let verb = if action == PowerAction::Reboot { "Restart" } else { "Shut down" };
         self.power.pending.set(Some(action));
-        self.power.confirm_label.set_text(&format!("{verb} now?"));
-        let [reboot, poweroff] = &self.power.confirm;
-        reboot.set_visible(action == PowerAction::Reboot);
-        poweroff.set_visible(action != PowerAction::Reboot);
+        self.power.dialog.set_title(&format!("{verb} now?"));
+        self.power.dialog.set_confirm_label(verb);
         self.power.stack.set_visible_child_name("confirm");
+        self.power.dialog.focus_confirm();
     }
 }
 
 fn identity() -> (gtk::Box, Identity) {
-    let avatar = widgets::avatar();
-    let name = widgets::name_label();
-    let login =
-        gtk::Label::builder().css_classes(["mj-caption"]).wrap(true).justify(gtk::Justification::Center).build();
+    let who = Who::new();
     let switch = gtk::MenuButton::builder().has_frame(false).css_classes(["mj-caption"]).build();
     follow_style(&switch, |b, s| {
         if s == UiStyle::Console {
@@ -343,16 +357,8 @@ fn identity() -> (gtk::Box, Identity) {
             b.set_label("Switch user");
         }
     });
-    let line = hbox(6);
-    widgets::align_start_in_console(&line);
-    line.append(&login);
-    line.append(&switch);
-    let root = vbox(4);
-    root.append(&avatar);
-    avatar.set_margin_bottom(8);
-    root.append(&name);
-    root.append(&line);
-    (root, Identity { avatar, name, login, switch })
+    who.line.append(&switch);
+    (who.root.clone(), Identity { who, switch })
 }
 
 fn power(host: &str) -> (gtk::Box, Power, [gtk::Button; 4]) {
@@ -364,36 +370,25 @@ fn power(host: &str) -> (gtk::Box, Power, [gtk::Button; 4]) {
     buttons.append(&restart);
     buttons.append(&shutdown);
 
-    let confirm_label = label("", &[]);
-    confirm_label.set_margin_start(4);
-    let cancel = button(None, "Cancel");
-    cancel.add_css_class("flat");
-    let confirm = ["Restart", "Shut down"].map(|verb| {
-        let b = button(None, verb);
-        b.add_css_class("mj-primary");
-        b
-    });
-    let confirm_row = hbox(6);
-    confirm_row.append(&confirm_label);
-    confirm_row.append(&cancel);
-    confirm_row.append(&confirm[0]);
-    confirm_row.append(&confirm[1]);
+    let dialog = Dialog::new(DialogLayout::Inline, "", None, "Cancel", "Restart", true);
+    let cancel = dialog.cancel.clone();
+    if let Some(keys) = dialog.widget.first_child().and_then(|text| text.last_child()) {
+        follow_style(&keys, |k, _| k.set_visible(false));
+    }
 
-    let stack = gtk::Stack::builder()
-        .transition_type(gtk::StackTransitionType::Crossfade)
-        .hhomogeneous(false)
-        .interpolate_size(true)
-        .build();
+    let stack = gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).hhomogeneous(false).build();
     follow_style(&stack, |st, s| st.set_transition_duration(if s.metrics().motion { 200 } else { 0 }));
     stack.add_named(&buttons, Some("buttons"));
-    stack.add_named(&confirm_row, Some("confirm"));
+    stack.add_named(&dialog.widget, Some("confirm"));
 
+    stack.set_hexpand(false);
     let chip = widgets::chip();
     if !host.is_empty() {
         chip.append(&label(host, &["mj-caption"]));
     }
+    chip.set_hexpand(false);
     chip.append(&stack);
-    let power = Power { stack, confirm_label, confirm, pending: Cell::new(None) };
+    let power = Power { stack, dialog, pending: Cell::new(None), first: suspend.clone() };
     (chip, power, [suspend, restart, shutdown, cancel])
 }
 
@@ -406,10 +401,10 @@ fn on<W: IsA<gtk::Widget>>(w: &Weak<Inner>, f: impl Fn(&Rc<Inner>) + 'static) ->
     }
 }
 
-pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
+pub fn build(ctx: &Ctx, looks: Rc<Looks>, opts: GreeterOptions) -> Greeter {
     let state = opts.state_path.as_deref().map(GreeterState::load).unwrap_or_default();
 
-    let overlay = widgets::backdrop(ctx);
+    let overlay = widgets::backdrop(ctx, &looks.wallpapers().main());
     let time = Clock::new(ctx).root;
     let (who, identity) = identity();
     let field = Field::new("Log in");
@@ -437,7 +432,16 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         hint.set_max_width_chars(34);
         card.body.append(&hint);
     }
-    card.body.append(&widgets::keys(&[("enter", "log in"), ("esc", "cancel"), ("tab", "next")]));
+    let mut hints = Vec::new();
+    if opts.sessions.len() > 1 {
+        hints.push(("F1", "session"));
+    }
+    if opts.users.len() > 1 {
+        hints.push(("F2", "user"));
+    }
+    hints.push(("F10", "power"));
+    hints.push(("Enter", "log in"));
+    card.body.append(&widgets::keys(&hints));
 
     let session_label = label("", &[]);
     let session_row = hbox(6);
@@ -499,7 +503,7 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
     layout.append(&lower);
     overlay.add_overlay(&layout);
 
-    let user = state.last_user.as_ref().and_then(|u| opts.users.iter().position(|x| &x.name == u)).unwrap_or(0);
+    let user = opts.initial_user.min(opts.users.len().saturating_sub(1));
     let session = state
         .last_session
         .as_ref()
@@ -509,6 +513,7 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
 
     let inner = Rc::new(Inner {
         backend: opts.backend,
+        looks,
         flow: RefCell::new(Flow::new()),
         users: opts.users,
         sessions: opts.sessions,
@@ -570,13 +575,11 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
         i.power.pending.set(None);
         i.power.stack.set_visible_child_name("buttons");
     }));
-    for confirm in &inner.power.confirm {
-        confirm.connect_clicked(on(&w, |i| {
-            if let Some(action) = i.power.pending.take() {
-                i.power(action);
-            }
-        }));
-    }
+    inner.power.dialog.confirm.connect_clicked(on(&w, |i| {
+        if let Some(action) = i.power.pending.take() {
+            i.power(action);
+        }
+    }));
     let iw = w.clone();
     follow_style(&inner.card, move |_, _| {
         if let Some(i) = iw.upgrade() {
@@ -586,14 +589,9 @@ pub fn build(ctx: &Ctx, opts: GreeterOptions) -> Greeter {
 
     let keys = gtk::EventControllerKey::new();
     let kw = w.clone();
-    keys.connect_key_pressed(move |_, key, _, _| {
-        if key != gtk::gdk::Key::Escape {
-            return glib::Propagation::Proceed;
-        }
-        if let Some(i) = kw.upgrade() {
-            i.cancel();
-        }
-        glib::Propagation::Stop
+    keys.connect_key_pressed(move |_, key, _, _| match kw.upgrade() {
+        Some(i) if i.shortcut(key) => glib::Propagation::Stop,
+        _ => glib::Propagation::Proceed,
     });
     overlay.add_controller(keys);
 

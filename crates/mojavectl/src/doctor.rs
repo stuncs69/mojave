@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use mojave_core::config::{Renderer, RendererChoice};
 use mojave_core::ipc::{Request, Response};
 use mojave_core::system::{Geometry, Screen};
+use mojave_core::wallpaper::WallpaperSource;
 use mojave_core::window::WindowRole;
 use mojave_core::{Config, paths};
 use mojave_platform::bspwm::{self, BspMonitor};
@@ -88,7 +89,6 @@ const TOOLS: &[Tool] = &[
     tool(&["backlight"], "brightness", Level::Fail, "part of the FreeBSD base system (13.0 or newer)"),
     tool(&["maim", "scrot", "import"], "screenshots", Level::Warn, "pkg install maim"),
     tool(&["xclip"], "screenshots to the clipboard", Level::Warn, "pkg install xclip"),
-    tool(&["xwallpaper"], "JPEG wallpapers (mojaved draws PNGs itself)", Level::Warn, "pkg install xwallpaper"),
 ];
 
 fn tools(find: impl Fn(&str) -> Option<PathBuf>) -> Vec<Check> {
@@ -417,20 +417,6 @@ fn duplicate_check(name: &str, pids: &[u32]) -> Option<Check> {
     })
 }
 
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
-
-fn image_kind(path: &Path) -> Option<&'static str> {
-    let mut head = [0u8; 8];
-    std::io::Read::read_exact(&mut std::fs::File::open(path).ok()?, &mut head).ok()?;
-    if head == PNG_SIGNATURE {
-        Some("PNG")
-    } else if head[..3] == [0xff, 0xd8, 0xff] {
-        Some("JPEG")
-    } else {
-        None
-    }
-}
-
 fn png_size(path: &Path) -> Result<(u32, u32), String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut reader = png::Decoder::new(std::io::BufReader::new(file)).read_info().map_err(|e| e.to_string())?;
@@ -439,58 +425,86 @@ fn png_size(path: &Path) -> Result<(u32, u32), String> {
     Ok((info.width, info.height))
 }
 
+fn library_state(source: &WallpaperSource) -> Option<Result<(u32, u32), String>> {
+    use mojave_theme::library::{self, Library};
+    let path = match source {
+        WallpaperSource::Scene(_) => return None,
+        WallpaperSource::Imported(id) => match Library::open_default().get(id) {
+            Some(found) => found.path,
+            None => return Some(Err("it is not in the wallpaper library".into())),
+        },
+        WallpaperSource::File(path) => path.clone(),
+    };
+    Some(library::decode(&path).map(|p| (p.width, p.height)).map_err(|e| format!("{}: {e}", path.display())))
+}
+
 fn wallpaper_checks(
     config: &Config,
     root: Option<u64>,
     screen: &Screen,
     cache: Option<Result<(u32, u32), String>>,
+    picture: Option<Result<(u32, u32), String>>,
 ) -> Vec<Check> {
-    let a = &config.appearance;
+    let w = &config.wallpaper;
     let mut out = Vec::new();
     let path = paths::cache_dir().join("wallpaper.png");
-    if a.adaptive_wallpaper {
-        match cache {
-            None => out.push(bad(
+    let redraw = "pkill -x mojaved; bspc wm -r (mojaved redraws it when it starts)";
+    let log = "grep 'mojaved: wallpaper' ~/.local/state/mojave/session.log";
+    let cache_matches = |out: &mut Vec<Check>, what: &str, required: bool| match &cache {
+        None if required => out.push(bad(
+            Level::Fail,
+            format!("wallpaper: mojaved hasn't drawn the {what} ({} is missing)", path.display()),
+            log,
+        )),
+        None => {}
+        Some(Err(e)) => {
+            out.push(bad(Level::Fail, format!("wallpaper: {} is not a valid PNG: {e}", path.display()), redraw))
+        }
+        Some(Ok((cw, ch))) if (*cw, *ch) != (screen.width, screen.height) => out.push(bad(
+            Level::Warn,
+            format!("wallpaper: drawn for {cw}x{ch}, but the screen is {}x{}", screen.width, screen.height),
+            redraw,
+        )),
+        Some(Ok(_)) => {}
+    };
+    match &w.source {
+        WallpaperSource::Scene(id) => {
+            let animated = w.animate;
+            let before = out.len();
+            cache_matches(&mut out, "adaptive wallpaper", !animated);
+            if out.len() == before {
+                let how = if animated { format!("animated at {} fps", w.fps()) } else { "still".to_owned() };
+                out.push(pass(format!("wallpaper: {} ({how}), every monitor", id.label())));
+            }
+        }
+        WallpaperSource::Imported(id) => match picture {
+            Some(Ok((pw, ph))) => {
+                out.push(pass(format!("wallpaper: imported:{id}, {pw}x{ph}, {}", w.scaling.id())));
+                cache_matches(&mut out, "imported wallpaper", false);
+            }
+            Some(Err(e)) => out.push(bad(
                 Level::Fail,
-                format!("wallpaper: mojaved hasn't drawn the adaptive wallpaper ({} is missing)", path.display()),
-                "grep 'mojaved: wallpaper' ~/.local/state/mojave/session.log",
+                format!("wallpaper: imported:{id} cannot be shown ({e}); mojaved falls back to the default scene"),
+                "pick another in Settings › Appearance",
+            )),
+            None => {}
+        },
+        WallpaperSource::File(p) => match picture {
+            Some(Ok(_)) => out.push(bad(
+                Level::Warn,
+                format!("wallpaper: {} is a legacy path; mojaved imports it into the library", p.display()),
+                "restart mojaved, or pick the image again in Settings › Appearance",
             )),
             Some(Err(e)) => out.push(bad(
                 Level::Fail,
-                format!("wallpaper: {} is not a valid PNG: {e}", path.display()),
-                "pkill -x mojaved; bspc wm -r (mojaved redraws it when it starts)",
+                format!("wallpaper: {} cannot be imported ({e}); mojaved falls back to the default scene", p.display()),
+                "pick another in Settings › Appearance",
             )),
-            Some(Ok((w, h))) if (w, h) != (screen.width, screen.height) => out.push(bad(
-                Level::Warn,
-                format!("wallpaper: drawn for {w}x{h}, but the screen is {}x{}", screen.width, screen.height),
-                "pkill -x mojaved; bspc wm -r (mojaved redraws it when it starts)",
-            )),
-            Some(Ok((w, h))) => out.push(pass(format!("wallpaper: adaptive, {w}x{h}, every monitor"))),
-        }
-    } else {
-        match &a.wallpaper {
-            None => out.push(skip("wallpaper: none chosen (adaptive wallpaper is off)")),
-            Some(p) => match image_kind(p) {
-                Some(kind) => out.push(pass(format!("wallpaper: {} ({kind})", p.display()))),
-                None if !p.exists() => out.push(bad(
-                    Level::Fail,
-                    format!("wallpaper: {} doesn't exist", p.display()),
-                    "pick another in Settings › Appearance",
-                )),
-                None => out.push(bad(
-                    Level::Fail,
-                    format!("wallpaper: {} is neither PNG nor JPEG", p.display()),
-                    "convert it to PNG or JPEG",
-                )),
-            },
-        }
+            None => {}
+        },
     }
-    if root.is_none() && (a.adaptive_wallpaper || a.wallpaper.is_some()) {
-        out.push(bad(
-            Level::Fail,
-            "wallpaper: the root window has no background pixmap (_XROOTPMAP_ID)",
-            "grep 'mojaved: wallpaper' ~/.local/state/mojave/session.log",
-        ));
+    if root.is_none() {
+        out.push(bad(Level::Fail, "wallpaper: the root window has no background pixmap (_XROOTPMAP_ID)", log));
     }
     out
 }
@@ -541,7 +555,8 @@ fn x_session(config: &Config, out: &mut Vec<Check>) {
     }
     let cache = paths::cache_dir().join("wallpaper.png");
     let cache = cache.exists().then(|| png_size(&cache));
-    out.extend(wallpaper_checks(config, x11::root_pixmap().ok().flatten(), &screen, cache));
+    let picture = library_state(&config.wallpaper.source);
+    out.extend(wallpaper_checks(config, x11::root_pixmap().ok().flatten(), &screen, cache, picture));
 }
 
 fn session(ctl: &Ctl, config: &Config, out: &mut Vec<Check>) {
@@ -829,9 +844,7 @@ mod tests {
         let wm = checks.iter().find(|c| c.what.starts_with("window manager:")).unwrap();
         assert_eq!(wm.level, Level::Fail);
         assert_eq!(wm.fix.as_deref(), Some("pkg install bspwm"));
-        let wallpaper = checks.iter().find(|c| c.what.starts_with("JPEG wallpapers")).unwrap();
-        assert_eq!(wallpaper.level, Level::Warn);
-        assert!(!wallpaper.what.contains("feh"));
+        assert!(checks.iter().all(|c| !c.what.contains("xwallpaper")));
     }
 
     #[test]
@@ -1064,36 +1077,35 @@ mod tests {
     fn wallpaper_checks_follow_the_selection() {
         let screen = vm_screen();
         let mut c = Config::default();
-        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, Some(Ok((2358, 1280))))), [Level::Pass]);
-        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, Some(Ok((1920, 1080))))), [Level::Warn]);
-        assert_eq!(
-            levels(&wallpaper_checks(&c, None, &screen, Some(Err("unexpected end of file".into())))),
-            [Level::Fail, Level::Fail]
-        );
-        assert_eq!(levels(&wallpaper_checks(&c, None, &screen, None)), [Level::Fail, Level::Fail]);
+        c.wallpaper.animate = false;
+        let check = |c: &Config, root, cache, picture| levels(&wallpaper_checks(c, root, &screen, cache, picture));
+        assert_eq!(check(&c, Some(1), Some(Ok((2358, 1280))), None), [Level::Pass]);
+        assert_eq!(check(&c, Some(1), Some(Ok((1920, 1080))), None), [Level::Warn]);
+        assert_eq!(check(&c, None, Some(Err("unexpected end of file".into())), None), [Level::Fail, Level::Fail]);
+        assert_eq!(check(&c, None, None, None), [Level::Fail, Level::Fail]);
 
-        c.appearance.adaptive_wallpaper = false;
-        assert_eq!(levels(&wallpaper_checks(&c, None, &screen, None)), [Level::Skip]);
-        c.appearance.wallpaper = Some("/nonexistent/mojave.png".into());
-        assert_eq!(levels(&wallpaper_checks(&c, Some(1), &screen, None)), [Level::Fail]);
+        c.wallpaper.animate = true;
+        assert_eq!(check(&c, Some(1), None, None), [Level::Pass], "an animation has no still on disk");
+        assert_eq!(check(&c, Some(1), Some(Err("bad".into())), None), [Level::Fail]);
+
+        c.wallpaper.source = WallpaperSource::Imported("0123456789abcdef".into());
+        assert_eq!(check(&c, Some(1), None, Some(Ok((4000, 3000)))), [Level::Pass]);
+        assert_eq!(check(&c, Some(1), None, Some(Err("it is not in the wallpaper library".into()))), [Level::Fail]);
+        c.wallpaper.source = WallpaperSource::File("/nonexistent/mojave.png".into());
+        assert_eq!(check(&c, Some(1), None, Some(Ok((10, 10)))), [Level::Warn], "legacy path awaiting import");
+        assert_eq!(check(&c, Some(1), None, Some(Err("missing".into()))), [Level::Fail]);
     }
 
     #[test]
-    fn image_kinds_and_png_validity() {
+    fn png_validity() {
         let dir = std::env::temp_dir().join(format!("mojavectl-img-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let png = dir.join("a.png");
         mojave_theme::wallpaper::save_png(&[1, 2, 3, 255].repeat(6), 3, 2, &png).unwrap();
-        assert_eq!(image_kind(&png), Some("PNG"));
         assert_eq!(png_size(&png), Ok((3, 2)));
         let bytes = std::fs::read(&png).unwrap();
         std::fs::write(&png, &bytes[..bytes.len() - 20]).unwrap();
         assert!(png_size(&png).is_err(), "truncated");
-        let jpeg = dir.join("a.jpg");
-        std::fs::write(&jpeg, [0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]).unwrap();
-        assert_eq!(image_kind(&jpeg), Some("JPEG"));
-        std::fs::write(&jpeg, b"GIF89a..").unwrap();
-        assert_eq!(image_kind(&jpeg), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

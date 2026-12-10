@@ -1,13 +1,6 @@
-.mj-files .mj-sidebar { padding: 4px 0; }
-.mj-files .mj-sidebar .mj-section { margin: 6px 6px 2px; }
-window.mojave .mj-files button.mj-place { min-height: 20px; padding: 0 8px; }
-window.mojave .mj-files button.mj-place.mj-current { background-color: @mj_accent; color: @mj_accent_fg; }
-
-window.mojave .mj-files button.mj-crumb { min-height: 20px; padding: 0 2px; }
-window.mojave .mj-files button.mj-crumb.mj-current { font-weight: 600; color: @mj_fg; }
-
-window.mojave .mj-files columnview > listview > row { padding: 0; }
-window.mojave .mj-files columnview > listview > row > cell { padding: 0; }
-.mj-files .mj-cell { padding: 0 6px; }
-
-.mj-files .mj-path-error { padding: 0 8px; border-bottom-color: @mj_border_strong; }
+.mj-files .mj-sidebar { padding: $sp_md 0; }
+.mj-files .mj-sidebar .mj-section { margin: $sp_lg $sp_lg $sp_xs; }
+window.mojave .mj-files button.mj-place { padding: 0 $sp_lg; }
+window.mojave .mj-files button.mj-crumb { padding: 0 $sp_xs; }
+window.mojave .mj-files button.mj-crumb.mj-current { color: @mj_fg; }
+.mj-files .mj-path-error { padding: 0 $sp_lg; border-bottom-color: @mj_border_strong; }

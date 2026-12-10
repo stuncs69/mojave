@@ -1,15 +1,2 @@
-window.mojave .mj-files button.mj-place { min-height: 26px; padding: 0 6px; }
-window.mojave .mj-files button.mj-place.mj-current {
-  border-color: @mj_border_strong;
-  background-color: @mj_active;
-  font-weight: 600;
-  box-shadow: inset 1px 1px @mj_bevel_lo, inset -1px -1px @mj_bevel_hi;
-}
-window.mojave .mj-files button.mj-place.mj-current .mj-icon { color: @mj_fg; }
-
-window.mojave .mj-files button.mj-crumb { min-height: 24px; padding: 0 6px; }
-
-window.mojave .mj-files columnview > listview > row { padding: 0; }
-window.mojave .mj-files columnview > listview > row > cell { padding: 0; }
-
+window.mojave .mj-files button.mj-place.mj-current { font-weight: $w_emphasis; box-shadow: $bevel_sunken; }
 .mj-files .mj-path-error { border-bottom-color: @mj_border_strong; }

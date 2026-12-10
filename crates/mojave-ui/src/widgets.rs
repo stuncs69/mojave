@@ -5,6 +5,7 @@ use std::rc::Rc;
 use gtk::glib;
 use gtk::prelude::*;
 use mojave_core::UiStyle;
+use mojave_core::style::{Density, Metrics, Space};
 
 use crate::icons::{Icon, IconView};
 
@@ -13,11 +14,32 @@ type Follower = (glib::WeakRef<gtk::Widget>, StyleFn);
 
 thread_local! {
     static STYLE: Cell<UiStyle> = const { Cell::new(UiStyle::Modern) };
+    static ANIMATIONS: Cell<bool> = const { Cell::new(true) };
     static FOLLOWERS: RefCell<(Vec<Follower>, usize)> = const { RefCell::new((Vec::new(), 64)) };
 }
 
 pub fn current_style() -> UiStyle {
     STYLE.get()
+}
+
+pub fn current_metrics() -> Metrics {
+    STYLE.get().metrics()
+}
+
+pub fn fast_ms() -> u32 {
+    current_metrics().fast_ms(ANIMATIONS.get())
+}
+
+pub fn reveal_ms() -> u32 {
+    current_metrics().reveal_ms(ANIMATIONS.get())
+}
+
+pub fn animate_revealer(r: &gtk::Revealer) {
+    follow_style(r, |r, _| r.set_transition_duration(reveal_ms()));
+}
+
+pub fn animate_stack(s: &gtk::Stack) {
+    follow_style(s, |s, _| s.set_transition_duration(reveal_ms()));
 }
 
 pub fn follow_style<W: IsA<gtk::Widget>>(w: &W, f: impl Fn(&W, UiStyle) + 'static) {
@@ -36,8 +58,9 @@ pub fn follow_style<W: IsA<gtk::Widget>>(w: &W, f: impl Fn(&W, UiStyle) + 'stati
     });
 }
 
-pub(crate) fn style_changed(style: UiStyle) {
+pub(crate) fn motion_changed(style: UiStyle, animations: bool) {
     STYLE.set(style);
+    ANIMATIONS.set(animations);
     let live: Vec<_> = FOLLOWERS.with_borrow_mut(|(list, _)| {
         list.retain(|(w, _)| w.upgrade().is_some());
         list.iter().filter_map(|(w, f)| Some((w.upgrade()?, f.clone()))).collect()
@@ -85,8 +108,8 @@ impl Switch {
         widget.append(&text);
         let (s, t) = (switch.clone(), text.clone());
         follow_style(&widget, move |_, style| {
-            s.set_visible(style != UiStyle::Console);
-            t.set_visible(style == UiStyle::Console);
+            s.set_visible(!style.metrics().text_first);
+            t.set_visible(style.metrics().text_first);
         });
         Self { widget, switch, updating: Rc::new(Cell::new(false)) }
     }
@@ -145,8 +168,8 @@ impl Check {
         widget.append(&text);
         let (c, t) = (check.clone(), text.clone());
         follow_style(&widget, move |_, style| {
-            c.set_visible(style != UiStyle::Console);
-            t.set_visible(style == UiStyle::Console);
+            c.set_visible(!style.metrics().text_first);
+            t.set_visible(style.metrics().text_first);
         });
         Self { widget, check, updating: Rc::new(Cell::new(false)) }
     }
@@ -205,6 +228,52 @@ pub fn vbox(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Vertical, spacing)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gap {
+    Xs,
+    Sm,
+    Md,
+    Lg,
+    Xl,
+    Xxl,
+}
+
+impl Gap {
+    pub fn px(self, style: UiStyle) -> i32 {
+        let s: Space = style.metrics().space;
+        (match self {
+            Gap::Xs => s.xs,
+            Gap::Sm => s.sm,
+            Gap::Md => s.md,
+            Gap::Lg => s.lg,
+            Gap::Xl => s.xl,
+            Gap::Xxl => s.xxl,
+        }) as i32
+    }
+}
+
+pub fn hstack(gap: Gap) -> gtk::Box {
+    let b = hbox(0);
+    follow_style(&b, move |b, s| b.set_spacing(gap.px(s)));
+    b
+}
+
+pub fn vstack(gap: Gap) -> gtk::Box {
+    let b = vbox(0);
+    follow_style(&b, move |b, s| b.set_spacing(gap.px(s)));
+    b
+}
+
+pub fn pad(w: &impl IsA<gtk::Widget>, gap: Gap) {
+    follow_style(w, move |w, s| {
+        let px = gap.px(s);
+        w.set_margin_top(px);
+        w.set_margin_bottom(px);
+        w.set_margin_start(px);
+        w.set_margin_end(px);
+    });
+}
+
 pub fn spacer() -> gtk::Box {
     let b = hbox(0);
     b.set_hexpand(true);
@@ -213,7 +282,7 @@ pub fn spacer() -> gtk::Box {
 
 pub fn console_text(text: &str, classes: &[&str]) -> gtk::Label {
     let l = label(text, classes);
-    follow_style(&l, |l, s| l.set_visible(s == UiStyle::Console));
+    follow_style(&l, |l, s| l.set_visible(s.metrics().text_first));
     l
 }
 
@@ -241,8 +310,8 @@ pub fn button(icon: Option<Icon>, text: &str) -> gtk::Button {
     button_with_label(icon, text).0
 }
 
-pub fn button_with_label(icon: Option<Icon>, text: &str) -> (gtk::Button, gtk::Label) {
-    let row = hbox(6);
+pub fn action_content(icon: Option<Icon>, text: &str) -> (gtk::Box, gtk::Label) {
+    let row = hbox(0);
     row.append(&console_text("[", &["mj-bracket"]));
     if let Some(i) = icon {
         row.append(&IconView::decorative(i, 14).widget);
@@ -250,12 +319,17 @@ pub fn button_with_label(icon: Option<Icon>, text: &str) -> (gtk::Button, gtk::L
     let l = gtk::Label::new(Some(text));
     row.append(&l);
     row.append(&console_text("]", &["mj-bracket"]));
-    follow_style(&row, |row, s| row.set_spacing(if s == UiStyle::Console { 0 } else { 6 }));
+    follow_style(&row, |row, s| row.set_spacing(if s.metrics().text_first { 0 } else { Gap::Md.px(s) }));
+    (row, l)
+}
+
+pub fn button_with_label(icon: Option<Icon>, text: &str) -> (gtk::Button, gtk::Label) {
+    let (row, l) = action_content(icon, text);
     (gtk::Button::builder().child(&row).build(), l)
 }
 
 pub fn nav_button(icon: Icon, text: &str) -> (gtk::Button, gtk::Label) {
-    let row = hbox(6);
+    let row = hstack(Gap::Md);
     row.append(&IconView::decorative(icon, 14).widget);
     let l = gtk::Label::new(Some(text));
     row.append(&l);
@@ -263,13 +337,124 @@ pub fn nav_button(icon: Icon, text: &str) -> (gtk::Button, gtk::Label) {
 }
 
 pub fn toolbar() -> gtk::Box {
-    let b = hbox(4);
+    let b = hstack(Gap::Sm);
     b.add_css_class("mj-toolbar");
     b
 }
 
+pub fn header() -> gtk::Box {
+    let b = toolbar();
+    b.add_css_class("mj-header");
+    b
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DialogLayout {
+    Inline,
+    Stacked,
+}
+
+#[derive(Clone)]
+pub struct Dialog {
+    pub widget: gtk::Box,
+    pub title: gtk::Label,
+    pub body: gtk::Label,
+    pub cancel: gtk::Button,
+    pub confirm: gtk::Button,
+    confirm_text: gtk::Label,
+    text: gtk::Box,
+}
+
+impl Dialog {
+    pub fn new(
+        layout: DialogLayout,
+        title: &str,
+        body: Option<&str>,
+        cancel: &str,
+        confirm: &str,
+        destructive: bool,
+    ) -> Self {
+        let orientation = match layout {
+            DialogLayout::Inline => gtk::Orientation::Horizontal,
+            DialogLayout::Stacked => gtk::Orientation::Vertical,
+        };
+        let widget = gtk::Box::new(orientation, 0);
+        widget.add_css_class("mj-dialog");
+        if layout == DialogLayout::Stacked {
+            widget.add_css_class("mj-stacked");
+        }
+        follow_style(&widget, |w, s| w.set_spacing(Gap::Lg.px(s)));
+
+        let text = vstack(Gap::Xs);
+        text.set_hexpand(true);
+        text.set_valign(gtk::Align::Center);
+        let title = label(title, &["mj-dialog-title"]);
+        title.set_wrap(true);
+        title.set_max_width_chars(36);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        text.append(&title);
+        let body_label = label(body.unwrap_or_default(), &["mj-dialog-body"]);
+        body_label.set_wrap(true);
+        body_label.set_max_width_chars(40);
+        body_label.set_visible(body.is_some());
+        text.append(&body_label);
+        if layout == DialogLayout::Stacked {
+            let keys_hint = console_text("enter confirm   esc cancel", &["mj-dialog-keys"]);
+            keys_hint.set_wrap(true);
+            text.append(&keys_hint);
+        }
+        widget.append(&text);
+
+        let actions = hstack(Gap::Md);
+        actions.add_css_class("mj-dialog-actions");
+        actions.set_halign(gtk::Align::End);
+        actions.set_valign(gtk::Align::Center);
+        let (cancel, _) = button_with_label(None, cancel);
+        cancel.add_css_class("flat");
+        let (confirm, confirm_text) = button_with_label(None, confirm);
+        confirm.add_css_class(if destructive { "mj-destructive" } else { "mj-primary" });
+        actions.append(&cancel);
+        actions.append(&confirm);
+        widget.append(&actions);
+
+        let keys = gtk::EventControllerKey::new();
+        let c = cancel.clone();
+        keys.connect_key_pressed(move |_, key, _, _| {
+            if key == gtk::gdk::Key::Escape && c.is_sensitive() {
+                c.emit_clicked();
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        });
+        widget.add_controller(keys);
+        Self { widget, title, body: body_label, cancel, confirm, confirm_text, text }
+    }
+
+    pub fn set_title(&self, text: &str) {
+        self.title.set_text(text);
+    }
+
+    pub fn set_body(&self, text: &str) {
+        self.body.set_text(text);
+        self.body.set_visible(!text.is_empty());
+    }
+
+    pub fn set_confirm_label(&self, text: &str) {
+        self.confirm_text.set_text(text);
+    }
+
+    pub fn insert_field(&self, field: &impl IsA<gtk::Widget>) {
+        self.text.append(field);
+    }
+
+    pub fn focus_confirm(&self) {
+        self.confirm.grab_focus();
+    }
+}
+
 pub fn empty_state(icon: Icon, title: &str, hint: &str) -> gtk::Box {
-    let b = vbox(6);
+    let b = vstack(Gap::Md);
     b.add_css_class("mj-empty");
     b.set_valign(gtk::Align::Center);
     b.set_halign(gtk::Align::Center);
@@ -287,7 +472,7 @@ pub fn empty_state(icon: Icon, title: &str, hint: &str) -> gtk::Box {
 }
 
 pub fn kv_row(key: &str) -> (gtk::Box, gtk::Label) {
-    let row = hbox(8);
+    let row = hstack(Gap::Lg);
     row.add_css_class("mj-row");
     row.append(&label(key, &["mj-dim"]));
     row.append(&spacer());
@@ -374,7 +559,7 @@ pub struct MeterRow {
 
 impl MeterRow {
     pub fn new(icon: Option<Icon>, name: &str) -> Self {
-        let widget = hbox(8);
+        let widget = hstack(Gap::Lg);
         widget.add_css_class("mj-meter-row");
         if let Some(i) = icon {
             widget.append(&IconView::decorative(i, 14).widget);
@@ -417,7 +602,7 @@ pub struct SliderRow {
 
 impl SliderRow {
     pub fn new(icon: Icon, accessible_name: &str) -> Self {
-        let widget = hbox(8);
+        let widget = hstack(Gap::Lg);
         let icon = IconView::decorative(icon, 14);
         widget.append(&icon.widget);
         let short: String = accessible_name.chars().take(3).flat_map(char::to_lowercase).collect();
@@ -465,7 +650,7 @@ pub struct ToggleTile {
 
 impl ToggleTile {
     pub fn new(icon: Icon, title: &str) -> Self {
-        let row = hbox(9);
+        let row = hstack(Gap::Lg);
         let mark = console_text("[ ]", &["mj-mark"]);
         row.append(&mark);
         let icon = IconView::decorative(icon, 16);
@@ -481,20 +666,15 @@ impl ToggleTile {
         let button = gtk::ToggleButton::builder().child(&row).css_classes(["mj-tile"]).hexpand(true).build();
         let (tx, i) = (text.clone(), icon.widget.clone());
         follow_style(&row, move |r, s| {
-            let (row_dir, text_dir) = match s {
-                UiStyle::Soft => (gtk::Orientation::Vertical, gtk::Orientation::Vertical),
-                UiStyle::Console => (gtk::Orientation::Horizontal, gtk::Orientation::Horizontal),
-                _ => (gtk::Orientation::Horizontal, gtk::Orientation::Vertical),
-            };
-            r.set_orientation(row_dir);
-            r.set_spacing(match s {
-                UiStyle::Soft => 6,
-                UiStyle::Console => 8,
-                _ => 9,
-            });
-            i.set_halign(if s == UiStyle::Soft { gtk::Align::Start } else { gtk::Align::Center });
-            tx.set_orientation(text_dir);
-            tx.set_spacing(if s == UiStyle::Console { 8 } else { 0 });
+            let m = s.metrics();
+            let stacked = m.density == Density::Comfortable;
+            let inline = m.density == Density::Dense;
+            let orientation = if stacked { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal };
+            r.set_orientation(orientation);
+            r.set_spacing(if stacked { Gap::Md.px(s) } else { Gap::Lg.px(s) });
+            i.set_halign(if stacked { gtk::Align::Start } else { gtk::Align::Center });
+            tx.set_orientation(if stacked || inline { orientation } else { gtk::Orientation::Vertical });
+            tx.set_spacing(if inline { Gap::Lg.px(s) } else { 0 });
         });
         button.connect_active_notify(move |b| mark.set_text(if b.is_active() { "[x]" } else { "[ ]" }));
         Self { button, icon, title: t, status, updating: Rc::new(Cell::new(false)) }
@@ -529,7 +709,7 @@ impl Segmented {
         widget.add_css_class("linked");
         let mut buttons: Vec<gtk::ToggleButton> = Vec::with_capacity(items.len());
         for (icon, text) in items {
-            let content = hbox(5);
+            let content = hstack(Gap::Sm);
             content.set_halign(gtk::Align::Center);
             if let Some(i) = icon {
                 let view = if text.is_empty() { IconView::new(*i, 13) } else { IconView::decorative(*i, 13) };

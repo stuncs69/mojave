@@ -1,0 +1,71 @@
+.mj-greeter-fade {
+  background-image: linear-gradient(to bottom, alpha(@mj_bg, 0.6), alpha(@mj_bg, 0) 42%, alpha(@mj_bg, 0) 72%, alpha(@mj_bg, 0.55));
+}
+.mj-greeter-clock {
+  font-size: 4.6em;
+  font-weight: 200;
+  letter-spacing: -0.02em;
+  font-feature-settings: "tnum";
+  text-shadow: 0 0 4px alpha(@mj_bg, 0.8), 0 2px 16px alpha(@mj_bg, 0.8);
+}
+.mj-greeter-date {
+  font-size: $fs_title;
+  color: @mj_fg;
+  text-shadow: 0 0 3px alpha(@mj_bg, 0.9), 0 1px 10px alpha(@mj_bg, 0.8);
+}
+.mj-greeter {
+  transition: opacity $dur_reveal $ease, transform $dur_reveal $ease;
+  $motion_off
+}
+.mj-greeter.mj-greeter-leaving { opacity: 0; transform: translateY(-14px); }
+.mj-greeter-title { padding: 0 $sp_lg; }
+.mj-greeter-body { padding: $sp_xxl $page_pad_x; }
+.mj-greeter-avatar {
+  min-width: 56px;
+  min-height: 56px;
+  border-radius: 9999px;
+  border: 2px solid @mj_accent;
+  color: @mj_accent;
+  font-size: 1.9em;
+  font-weight: $w_regular;
+}
+.mj-greeter-name { font-size: $fs_big; font-weight: $w_heading; }
+window.mojave box.mj-greeter-field {
+  padding: $sp_xs;
+  border: $bd_control solid @mj_border;
+  border-radius: $r_control;
+  background-color: @mj_sunken;
+  box-shadow: $bevel_sunken;
+  $transition
+}
+window.mojave box.mj-greeter-field:focus-within { border-color: @mj_accent; }
+window.mojave box.mj-greeter-field > entry,
+window.mojave box.mj-greeter-field > entry:focus-within {
+  min-height: $h_control;
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+window.mojave box.mj-greeter-field > button { min-width: $h_control; min-height: $h_control; padding: 0; }
+@keyframes mj-greeter-shake {
+  0% { transform: translateX(0); }
+  20% { transform: translateX(-9px); }
+  40% { transform: translateX(8px); }
+  60% { transform: translateX(-5px); }
+  80% { transform: translateX(3px); }
+  100% { transform: translateX(0); }
+}
+window.mojave box.mj-greeter-field.mj-shake { animation: mj-greeter-shake 320ms ease-out; }
+.mj-greeter-chip {
+  padding: $sp_sm;
+  border: $bd_float solid @mj_border;
+  border-radius: $r_panel;
+  background-color: alpha(@mj_elevated, 0.9);
+  box-shadow: $box_float;
+}
+.mj-greeter-chip > label { padding: 0 $sp_xl; min-height: $h_control; }
+.mj-greeter-chip .mj-dialog { padding: 0 $sp_sm; }
+.mj-greeter-starting { opacity: 0; transition: opacity $dur_reveal $ease; $motion_off }
+.mj-greeter-starting.mj-shown { opacity: 1; }
+window.mojave .mj-greeter-picker button { min-height: $h_menu; padding: 0 $sp_xl; }

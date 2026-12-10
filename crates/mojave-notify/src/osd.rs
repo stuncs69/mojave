@@ -4,9 +4,8 @@ use std::time::Duration;
 
 use gtk::glib;
 use gtk::prelude::*;
-use mojave_core::UiStyle;
 use mojave_core::ipc::{Osd, OsdKind};
-use mojave_ui::widgets::{hbox, label};
+use mojave_ui::widgets::{Gap, hstack, label};
 use mojave_ui::{Ctx, Icon, IconView};
 
 const HOLD: Duration = Duration::from_millis(1500);
@@ -25,7 +24,7 @@ pub struct Indicator {
 
 pub fn indicator(ctx: &Ctx, parent: &impl IsA<gtk::Widget>) -> Rc<Indicator> {
     crate::install_css(ctx);
-    let row = hbox(10);
+    let row = hstack(Gap::Xl);
     row.add_css_class("mj-osd");
     let icon = IconView::new(Icon::volume(0.0, false), 18);
     row.append(&icon.widget);
@@ -80,7 +79,7 @@ impl Indicator {
             OsdKind::Volume => Icon::volume(level, muted),
             OsdKind::Brightness => Icon::Brightness,
         });
-        let console = self.ctx.theme.style() == UiStyle::Console;
+        let console = self.ctx.theme.style().metrics().text_first;
         self.icon.widget.set_visible(!console);
         self.tag.set_visible(console);
         self.tag.set_text(match osd.kind {

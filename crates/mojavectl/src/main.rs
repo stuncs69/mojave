@@ -94,12 +94,16 @@ enum Command {
         #[arg(long, value_enum)]
         format: Option<ThemeFormat>,
     },
-    #[command(about = "Render the adaptive wallpaper to a PNG")]
+    #[command(about = "Render the configured wallpaper (scene or image) to a PNG")]
     Wallpaper {
         #[arg(long)]
         phase: Option<Phase>,
         #[arg(long, help = "Minute of day for the sun position")]
         minute: Option<f64>,
+        #[arg(long, value_name = "SLUG", help = "Render this scene instead of the configured wallpaper")]
+        scene: Option<mojave_core::wallpaper::SceneId>,
+        #[arg(long, default_value_t = 0.0, value_name = "SECONDS", help = "Animation time of a scene")]
+        time: f64,
         #[arg(long, value_parser = parse_size, default_value = "1920x1080", value_name = "WxH")]
         size: (u32, u32),
         #[arg(short, long, value_name = "FILE")]
@@ -411,7 +415,9 @@ fn dispatch(ctl: &Ctl, command: Command) -> Res {
         Command::Events { topics } => events(ctl, topics),
         Command::Sysinfo => sysinfo(ctl),
         Command::Theme { phase, format } => theme(ctl, phase, format),
-        Command::Wallpaper { phase, minute, size, output } => wallpaper(phase, minute, size, &output),
+        Command::Wallpaper { phase, minute, scene, time, size, output } => {
+            wallpaper(phase, minute, scene, time, size, &output)
+        }
         Command::Generate { target, write } => generate(ctl, target, write),
         Command::Doctor => doctor::doctor(ctl),
     }
@@ -609,11 +615,24 @@ fn theme(ctl: &Ctl, phase: Option<Phase>, format: Option<ThemeFormat>) -> Res {
     Ok(())
 }
 
-fn wallpaper(phase: Option<Phase>, minute: Option<f64>, (w, h): (u32, u32), output: &Path) -> Res {
+fn wallpaper(
+    phase: Option<Phase>,
+    minute: Option<f64>,
+    scene: Option<mojave_core::wallpaper::SceneId>,
+    time: f64,
+    (w, h): (u32, u32),
+    output: &Path,
+) -> Res {
+    use mojave_core::wallpaper::WallpaperSource;
+    use mojave_theme::library::{self, Library};
+
     if let Some(m) = minute
         && !(0.0..1440.0).contains(&m)
     {
         return Err(format!("--minute must be in 0..1440, got {m}"));
+    }
+    if !time.is_finite() || time < 0.0 {
+        return Err(format!("--time must be a number of seconds, got {time}"));
     }
     let config = Config::load(&paths::config_file()).map_err(|e| e.to_string())?;
     let now = now();
@@ -623,8 +642,33 @@ fn wallpaper(phase: Option<Phase>, minute: Option<f64>, (w, h): (u32, u32), outp
         (None, Some(m)) => local::adaptive_at(&config, &now, m),
         (None, None) => local::at(&config, &now, now.minute_of_day()),
     };
-    mojave_theme::wallpaper::write_png(&look, w, h, output).map_err(|e| format!("{}: {e}", output.display()))?;
-    println!("wrote {} ({w}x{h}, {})", output.display(), show::phase(&look.state));
+    let env = mojave_theme::wallpaper::Environment::new(look.state, look.sun);
+    let source = scene.map_or_else(|| config.wallpaper.source.clone(), WallpaperSource::Scene);
+    let shown = match &source {
+        WallpaperSource::Scene(id) => {
+            mojave_theme::wallpaper::write_png(*id, &env, time, w, h, output)
+                .map_err(|e| format!("{}: {e}", output.display()))?;
+            id.id().to_owned()
+        }
+        WallpaperSource::Imported(_) | WallpaperSource::File(_) => {
+            let path = match &source {
+                WallpaperSource::Imported(id) => {
+                    Library::open_default()
+                        .get(id)
+                        .ok_or_else(|| format!("imported wallpaper {id} is not in the library"))?
+                        .path
+                }
+                WallpaperSource::File(path) => path.clone(),
+                WallpaperSource::Scene(_) => unreachable!("scenes are rendered above"),
+            };
+            let picture = library::decode(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut rgba = Vec::new();
+            library::compose(&picture, config.wallpaper.scaling, w, h, &mut rgba);
+            mojave_theme::wallpaper::save_png(&rgba, w, h, output).map_err(|e| format!("{}: {e}", output.display()))?;
+            format!("{} ({})", path.display(), config.wallpaper.scaling.id())
+        }
+    };
+    println!("wrote {} ({w}x{h}, {shown}, {})", output.display(), show::phase(&look.state));
     Ok(())
 }
 

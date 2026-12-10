@@ -173,20 +173,16 @@ impl Display for BsdDisplay {
         cmd::run("backlight", &[&percent.to_string()])
     }
 
-    fn set_wallpaper(&self, path: &Path) -> Result<()> {
-        let path = path.to_str().ok_or_else(|| PlatformError::Command("wallpaper path is not valid UTF-8".into()))?;
-        if !have("xwallpaper") {
-            return Err(PlatformError::Command("xwallpaper is not installed (pkg install xwallpaper)".into()));
-        }
-        cmd::run("xwallpaper", &["--zoom", path])
-    }
-
     fn screen(&self) -> Result<mojave_core::system::Screen> {
         x11::screen()
     }
 
-    fn set_root_image(&self, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-        x11::set_root_image(width, height, rgba)
+    fn root_canvas(&self) -> Result<Box<dyn crate::RootCanvas>> {
+        x11::canvas()
+    }
+
+    fn screen_saver_active(&self) -> Option<bool> {
+        x11::screen_saver_active()
     }
 
     fn watch_screen(&self, on_change: &mut dyn FnMut()) -> Result<()> {

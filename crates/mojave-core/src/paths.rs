@@ -25,6 +25,14 @@ pub fn cache_dir() -> PathBuf {
     xdg("XDG_CACHE_HOME", ".cache")
 }
 
+pub fn data_dir() -> PathBuf {
+    xdg("XDG_DATA_HOME", ".local/share")
+}
+
+pub fn wallpaper_dir() -> PathBuf {
+    data_dir().join("wallpapers")
+}
+
 pub fn config_file() -> PathBuf {
     env::var_os("MOJAVE_CONFIG").map(PathBuf::from).unwrap_or_else(|| config_dir().join("config.toml"))
 }

@@ -266,10 +266,6 @@ impl Display for MacDisplay {
         Err(PlatformError::Unsupported("setting display brightness on macOS"))
     }
 
-    fn set_wallpaper(&self, _path: &Path) -> Result<()> {
-        Err(PlatformError::Unsupported("changing the macOS desktop picture"))
-    }
-
     fn screenshot(&self, mode: ScreenshotMode, path: &Path) -> Result<()> {
         let path = path.to_str().ok_or_else(|| PlatformError::Command("screenshot path is not valid UTF-8".into()))?;
         let (args, timeout): (&[&str], _) = match mode {

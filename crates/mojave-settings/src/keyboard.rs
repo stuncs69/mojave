@@ -32,7 +32,7 @@ pub fn normalize_chord(text: &str) -> Result<String, String> {
 }
 
 fn keycaps(chord: &str) -> gtk::Box {
-    let b = widgets::hbox(3);
+    let b = widgets::hstack(widgets::Gap::Sm);
     for cap in shortcuts::keycaps(chord) {
         b.append(&widgets::kbd(&cap));
     }
@@ -42,7 +42,7 @@ fn keycaps(chord: &str) -> gtk::Box {
 pub fn page(ctx: &Ctx) -> gtk::Widget {
     let (sw, col) = form::page();
 
-    let head = widgets::hbox(8);
+    let head = widgets::hstack(widgets::Gap::Lg);
     let count = widgets::label("", &["mj-dim"]);
     count.set_hexpand(true);
     head.append(&count);
@@ -95,9 +95,9 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
 }
 
 fn binding_row(ctx: &Ctx, index: usize, kb: &Keybinding) -> gtk::Box {
-    let outer = widgets::vbox(2);
+    let outer = widgets::vstack(widgets::Gap::Xs);
     outer.add_css_class("mj-row");
-    let line = widgets::hbox(12);
+    let line = widgets::hstack(widgets::Gap::Xl);
     line.set_vexpand(true);
     outer.set_vexpand(false);
     let action = widgets::label(&kb.action.label(), &[]);

@@ -18,6 +18,15 @@ use crate::{
 use crate::{DefaultApps, Media};
 use crate::{Input, layout};
 
+#[cfg(unix)]
+fn live_x11() -> Result<()> {
+    if std::env::var_os("MOJAVE_X11").is_some_and(|v| v == "1") {
+        Ok(())
+    } else {
+        Err(PlatformError::Unsupported("a live X display (set MOJAVE_X11=1 to use $DISPLAY with the mock platform)"))
+    }
+}
+
 const GIB: u64 = 1024 * 1024 * 1024;
 const MIB: u64 = 1024 * 1024;
 const THREADS: usize = 8;
@@ -423,8 +432,28 @@ impl Display for Mock {
         Ok(())
     }
 
-    fn set_wallpaper(&self, _path: &Path) -> Result<()> {
-        Ok(())
+    #[cfg(unix)]
+    fn screen(&self) -> Result<mojave_core::system::Screen> {
+        live_x11()?;
+        crate::x11::screen()
+    }
+
+    #[cfg(unix)]
+    fn root_canvas(&self) -> Result<Box<dyn crate::RootCanvas>> {
+        live_x11()?;
+        crate::x11::canvas()
+    }
+
+    #[cfg(unix)]
+    fn screen_saver_active(&self) -> Option<bool> {
+        live_x11().ok()?;
+        crate::x11::screen_saver_active()
+    }
+
+    #[cfg(unix)]
+    fn watch_screen(&self, on_change: &mut dyn FnMut()) -> Result<()> {
+        live_x11()?;
+        crate::x11::watch_screen(on_change)
     }
 
     fn screenshot(&self, _mode: ScreenshotMode, path: &Path) -> Result<()> {

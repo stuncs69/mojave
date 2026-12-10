@@ -1,6 +1,0 @@
-.mj-monitor .mj-card {
-  padding: 8px 10px;
-  background-color: @mj_surface;
-  box-shadow: inset 1px 1px @mj_bevel_hi, inset -1px -1px @mj_bevel_lo;
-}
-.mj-monitor .mj-card .mj-big { font-weight: 600; }

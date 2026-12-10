@@ -1,28 +1,29 @@
 mod layout;
 mod procs;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use mojave_core::UiStyle;
+use mojave_core::style::Density;
 use mojave_core::system::{HostInfo, SystemSample};
+use mojave_ui::Sheet;
 use mojave_ui::feed::HISTORY;
 use mojave_ui::standalone::AppSpec;
-use mojave_ui::theme::StyleLayers;
-use mojave_ui::widgets::{MeterRow, Sparkline, hbox, label, spacer, vbox};
+use mojave_ui::widgets::{Gap, MeterRow, Sparkline, follow_style, hstack, label, spacer, vbox, vstack};
 use mojave_ui::{Ctx, Icon, IconView, ThemeController, format};
 
 pub const APP: AppSpec =
     AppSpec { name: "mojave-monitor", id: "org.mojave.Monitor", title: "Monitor", width: 900, height: 620 };
 
 const HOT: f32 = 85.0;
-const LAYERS: StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
+const SHEET: Sheet = Sheet {
+    name: "mojave-monitor",
+    base: include_str!("style.css"),
+    layers: &[(UiStyle::Console, include_str!("styles/console.css"))],
+};
 const CARD_MIN_WIDTH: i32 = 300;
 const BLOCK: f64 = 4.0;
 
@@ -94,15 +95,7 @@ pub fn build(ctx: &Ctx) -> gtk::Widget {
 }
 
 fn install_css(ctx: &Ctx) {
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    let Some(display) = gtk::gdk::Display::default() else { return };
-    let css = gtk::CssProvider::new();
-    css.load_from_string(include_str!("style.css"));
-    gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-    ctx.theme.add_style_layers(LAYERS);
+    ctx.theme.add_sheet(SHEET);
 }
 
 fn freq_text(mhz: Option<u32>) -> String {
@@ -130,10 +123,11 @@ fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
 }
 
 fn card(icon: Icon, title: &str) -> (gtk::Box, gtk::Box) {
-    let card = vbox(6);
+    let card = vstack(Gap::Md);
     card.add_css_class("mj-card");
+    card.add_css_class("mj-pad");
     card.set_size_request(CARD_MIN_WIDTH, -1);
-    let head = hbox(8);
+    let head = hstack(Gap::Lg);
     let i = IconView::decorative(icon, 14).widget;
     i.add_css_class("mj-dim");
     i.set_valign(gtk::Align::Center);
@@ -178,7 +172,7 @@ impl ThreadBars {
                 return;
             }
             let t = theme.tokens();
-            let style = mojave_ui::widgets::current_style();
+            let m = mojave_ui::widgets::current_metrics();
             let (w, h) = (f64::from(w), f64::from(h));
             let slot = w / v.len() as f64;
             let gap = if slot >= 6.0 { 2.0 } else { 1.0 };
@@ -187,32 +181,29 @@ impl ThreadBars {
                 let x = (i as f64 * slot).round();
                 let c = if *pct > HOT { t.accent } else { t.accent2 };
                 let frac = (f64::from(*pct) / 100.0).clamp(0.0, 1.0);
-                match style {
-                    UiStyle::Console => {
-                        let blocks = (h / BLOCK).floor().max(1.0) as usize;
-                        let lit = (frac * blocks as f64).round() as usize;
-                        for b in 0..blocks {
-                            let col = if b < lit { c } else { t.border };
-                            cr.set_source_rgb(f64::from(col.r), f64::from(col.g), f64::from(col.b));
-                            cr.rectangle(x, h - (b + 1) as f64 * BLOCK, bw, BLOCK - 1.0);
-                            let _ = cr.fill();
-                        }
-                    }
-                    _ => {
-                        let _ = cr.save();
-                        if style == UiStyle::Soft {
-                            rounded(cr, x, 0.0, bw, h, (bw / 2.0).min(4.0));
-                            cr.clip();
-                        }
-                        cr.set_source_rgb(f64::from(t.border.r), f64::from(t.border.g), f64::from(t.border.b));
-                        cr.rectangle(x, 0.0, bw, h);
+                if m.text_first {
+                    let blocks = (h / BLOCK).floor().max(1.0) as usize;
+                    let lit = (frac * blocks as f64).round() as usize;
+                    for b in 0..blocks {
+                        let col = if b < lit { c } else { t.border };
+                        cr.set_source_rgb(f64::from(col.r), f64::from(col.g), f64::from(col.b));
+                        cr.rectangle(x, h - (b + 1) as f64 * BLOCK, bw, BLOCK - 1.0);
                         let _ = cr.fill();
-                        let fh = frac * h;
-                        cr.set_source_rgb(f64::from(c.r), f64::from(c.g), f64::from(c.b));
-                        cr.rectangle(x, h - fh, bw, fh);
-                        let _ = cr.fill();
-                        let _ = cr.restore();
                     }
+                } else {
+                    let _ = cr.save();
+                    if m.density == Density::Comfortable {
+                        rounded(cr, x, 0.0, bw, h, (bw / 2.0).min(4.0));
+                        cr.clip();
+                    }
+                    cr.set_source_rgb(f64::from(t.border.r), f64::from(t.border.g), f64::from(t.border.b));
+                    cr.rectangle(x, 0.0, bw, h);
+                    let _ = cr.fill();
+                    let fh = frac * h;
+                    cr.set_source_rgb(f64::from(c.r), f64::from(c.g), f64::from(c.b));
+                    cr.rectangle(x, h - fh, bw, fh);
+                    let _ = cr.fill();
+                    let _ = cr.restore();
                 }
             }
         });
@@ -285,7 +276,7 @@ impl View {
         header.append(&spacer());
         header.append(&uptime);
         header.append(&load);
-        header.set_spacing(10);
+        follow_style(&header, |h, s| h.set_spacing(Gap::Xl.px(s)));
 
         let (cpu_card, head) = card(Icon::Cpu, "CPU");
         let cpu = big(&head);
@@ -313,7 +304,7 @@ impl View {
 
         let (net_card, _) = card(Icon::Network, "Network");
         let net_row = |name: &str, tip: &str, muted: bool| {
-            let row = hbox(10);
+            let row = hstack(Gap::Xl);
             let text = vbox(0);
             text.set_valign(gtk::Align::Center);
             text.append(&label(name, &["mj-caption"]));
@@ -338,7 +329,7 @@ impl View {
         head.append(&spacer());
         let disk_count = label("", &["mj-caption"]);
         head.append(&disk_count);
-        let disks_box = vbox(2);
+        let disks_box = vstack(Gap::Xs);
         disk_card.append(&disks_box);
 
         let flow = gtk::FlowBox::builder()

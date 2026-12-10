@@ -11,9 +11,12 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use mojave_core::UiStyle;
+use mojave_ui::Sheet;
 use mojave_ui::standalone::AppSpec;
-use mojave_ui::theme::StyleLayers;
-use mojave_ui::widgets::{self, empty_state, hbox, icon_button, label, vbox};
+use mojave_ui::widgets::{
+    self, Dialog, DialogLayout, Gap, animate_revealer, animate_stack, empty_state, hbox, hstack, icon_button, label,
+    vbox, vstack,
+};
 use mojave_ui::{Ctx, Icon, IconView, format, icons};
 
 use model::{Column, Count, Entry};
@@ -23,12 +26,15 @@ pub const APP: AppSpec =
 
 const ATTRS: &str =
     "standard::name,standard::display-name,standard::type,standard::size,standard::is-hidden,time::modified";
-const CSS: &str = include_str!("files.css");
-const LAYERS: StyleLayers = &[
-    (UiStyle::Classic, include_str!("styles/classic.css")),
-    (UiStyle::Soft, include_str!("styles/soft.css")),
-    (UiStyle::Console, include_str!("styles/console.css")),
-];
+const SHEET: Sheet = Sheet {
+    name: "mojave-files",
+    base: include_str!("style.css"),
+    layers: &[
+        (UiStyle::Classic, include_str!("styles/classic.css")),
+        (UiStyle::Soft, include_str!("styles/soft.css")),
+        (UiStyle::Console, include_str!("styles/console.css")),
+    ],
+};
 
 const SETTLE: Duration = Duration::from_millis(150);
 
@@ -51,19 +57,11 @@ fn home_dir() -> PathBuf {
 }
 
 fn install_css(ctx: &Ctx) {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        let provider = gtk::CssProvider::new();
-        provider.load_from_string(CSS);
-        if let Some(display) = gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-        }
-        ctx.theme.add_style_layers(LAYERS);
-    });
+    ctx.theme.add_sheet(SHEET);
 }
 
 fn show_name(text: &gtk::Label, display: &str, is_dir: bool, style: UiStyle) {
-    if is_dir && style == UiStyle::Console {
+    if is_dir && style.metrics().text_first {
         text.set_text(&format!("{display}/"));
     } else {
         text.set_text(display);
@@ -82,33 +80,24 @@ type Submit = Rc<dyn Fn(&str)>;
 
 struct Prompt {
     popover: gtk::Popover,
-    title: gtk::Label,
+    dialog: Dialog,
     entry: gtk::Entry,
-    ok: gtk::Button,
     error: gtk::Label,
     submit: RefCell<Option<Submit>>,
 }
 
 impl Prompt {
     fn new() -> Rc<Self> {
-        let title = widgets::caption("");
+        let dialog = Dialog::new(DialogLayout::Stacked, "", None, "Cancel", "OK", false);
         let entry = gtk::Entry::builder().width_chars(28).hexpand(true).build();
-        let ok = gtk::Button::with_label("OK");
-        ok.add_css_class("mj-primary");
-        let row = hbox(6);
-        row.append(&entry);
-        row.append(&ok);
-        let error = label("", &["mj-prompt-error"]);
+        let error = label("", &["mj-prompt-error", "mj-error"]);
         error.set_wrap(true);
         error.set_max_width_chars(40);
         error.set_visible(false);
-        let content = vbox(6);
-        content.add_css_class("mj-prompt");
-        content.append(&title);
-        content.append(&row);
-        content.append(&error);
-        let popover = gtk::Popover::builder().child(&content).position(gtk::PositionType::Bottom).build();
-        let this = Rc::new(Self { popover, title, entry, ok, error, submit: RefCell::default() });
+        dialog.insert_field(&entry);
+        dialog.insert_field(&error);
+        let popover = gtk::Popover::builder().child(&dialog.widget).position(gtk::PositionType::Bottom).build();
+        let this = Rc::new(Self { popover, dialog, entry, error, submit: RefCell::default() });
         let submit = glib::clone!(
             #[weak]
             this,
@@ -125,7 +114,12 @@ impl Prompt {
             submit,
             move |_| submit()
         ));
-        this.ok.connect_clicked(move |_| submit());
+        this.dialog.confirm.connect_clicked(move |_| submit());
+        this.dialog.cancel.connect_clicked(glib::clone!(
+            #[weak]
+            this,
+            move |_| this.close()
+        ));
         this.entry.connect_changed(glib::clone!(
             #[weak(rename_to = error)]
             this.error,
@@ -135,8 +129,8 @@ impl Prompt {
     }
 
     fn ask(&self, rect: gdk::Rectangle, title: &str, action: &str, text: &str, select: usize, submit: Submit) {
-        self.title.set_text(title);
-        self.ok.set_label(action);
+        self.dialog.set_title(title);
+        self.dialog.set_confirm_label(action);
         self.entry.set_text(text);
         self.error.set_visible(false);
         *self.submit.borrow_mut() = Some(submit);
@@ -307,11 +301,11 @@ impl Files {
         path_entry.update_property(&[gtk::accessible::Property::Label("Location")]);
         let crumbs = gtk::Stack::builder()
             .transition_type(gtk::StackTransitionType::Crossfade)
-            .transition_duration(100)
             .hexpand(true)
             .margin_start(4)
             .margin_end(4)
             .build();
+        animate_stack(&crumbs);
         crumbs.add_named(&crumb_scroll, Some("crumbs"));
         crumbs.add_named(&path_entry, Some("edit"));
         bar.append(&crumbs);
@@ -344,12 +338,12 @@ impl Files {
         path_error_text.set_wrap(true);
         let path_error = gtk::Revealer::builder()
             .transition_type(gtk::RevealerTransitionType::SlideDown)
-            .transition_duration(120)
             .child(&path_error_text)
             .build();
+        animate_revealer(&path_error);
         path_error_text.add_css_class("mj-path-error");
 
-        let sidebar = vbox(1);
+        let sidebar = vstack(Gap::Xs);
         sidebar.add_css_class("mj-sidebar");
         sidebar.append(&widgets::section("Places"));
         let place_list = [
@@ -388,7 +382,7 @@ impl Files {
         body.append(&sidebar);
         body.append(&content);
 
-        let status = hbox(12);
+        let status = hstack(Gap::Xl);
         status.add_css_class("mj-statusline");
         let status_items = label("", &["mj-num"]);
         let status_selection = label("", &["mj-num"]);
@@ -655,7 +649,7 @@ impl Files {
     }
 
     fn setup_cell(self: &Rc<Self>, li: &gtk::ListItem, key: Column) {
-        let cell = hbox(6);
+        let cell = hstack(Gap::Md);
         cell.add_css_class("mj-cell");
         let text = label("", &[]);
         text.set_hexpand(true);

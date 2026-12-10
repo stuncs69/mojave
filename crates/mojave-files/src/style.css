@@ -1,0 +1,21 @@
+.mj-files .mj-sidebar { padding: $sp_md $sp_sm; }
+.mj-files .mj-sidebar .mj-section { margin-left: $sp_md; }
+window.mojave .mj-files button.mj-place { padding: 0 $sp_md; min-height: $h_list; }
+window.mojave .mj-files button.mj-place.mj-current { $sel }
+window.mojave .mj-files button.mj-place.mj-current .mj-icon { color: $sel_icon; }
+
+window.mojave .mj-files button.mj-crumb { padding: 0 $sp_md; min-height: $h_compact; }
+window.mojave .mj-files button.mj-crumb.mj-current { font-weight: $w_heading; }
+.mj-files .mj-crumb-sep { color: @mj_fg_dim; }
+
+.mj-files .mj-path-error {
+  padding: $sp_sm $sp_lg;
+  background-color: @mj_sunken;
+  border-bottom: $bd_divider solid @mj_border;
+  color: @mj_fg;
+  font-size: $fs_caption;
+}
+
+window.mojave .mj-files columnview > listview > row { padding: 0; }
+window.mojave .mj-files columnview > listview > row > cell { padding: 0; }
+.mj-files .mj-cell { padding: 0 $sp_md; }

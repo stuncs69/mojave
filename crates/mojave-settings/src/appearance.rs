@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use gtk::cairo::{Format, ImageSurface};
+use gtk::cairo::ImageSurface;
 use gtk::prelude::*;
 use mojave_core::UiStyle;
 use mojave_core::config::Config;
@@ -20,6 +20,17 @@ use crate::form::{self, group, row};
 const THUMB_W: i32 = 120;
 const THUMB_H: i32 = 75;
 const SWATCH_H: i32 = 6;
+
+pub fn select_style(cfg: &mut Config, style: UiStyle) {
+    cfg.apply_style(style);
+}
+
+pub(crate) fn heading(col: &gtk::Box, text: &str) {
+    let l = widgets::label(text, &["mj-title"]);
+    l.set_margin_top(if col.first_child().is_none() { 2 } else { 20 });
+    l.set_margin_bottom(2);
+    col.append(&l);
+}
 
 fn mode_at(i: usize) -> AppearanceMode {
     match i {
@@ -45,7 +56,7 @@ fn adaptive_look(s: &DaySchedule, now: &LocalTime) -> Appearance {
 }
 
 fn visibly_different(a: &Appearance, b: &Appearance) -> bool {
-    a.palette != b.palette || a.sky != b.sky || (a.sun.elevation - b.sun.elevation).abs() > 0.01
+    a.palette != b.palette || (a.sun.elevation - b.sun.elevation).abs() > 0.01
 }
 
 pub fn parse_coord(text: &str, name: &str, limit: f64) -> Result<Option<f64>, String> {
@@ -122,7 +133,7 @@ impl Thumb {
     }
 }
 
-fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
+pub(crate) fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     use std::f64::consts::FRAC_PI_2;
     cr.new_sub_path();
     cr.arc(x + w - r, y + r, r, -FRAC_PI_2, 0.0);
@@ -135,19 +146,9 @@ fn rounded(cr: &gtk::cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
 fn render(look: &Appearance, scale: i32) -> Option<ImageSurface> {
     let (w, h) = (THUMB_W * scale, THUMB_H * scale);
     let mut rgba = Vec::new();
-    wallpaper::render(look, w as u32, h as u32, &mut rgba);
-    let mut surface = ImageSurface::create(Format::Rgb24, w, h).ok()?;
-    let stride = surface.stride() as usize;
-    {
-        let mut data = surface.data().ok()?;
-        for (y, src) in rgba.chunks_exact(w as usize * 4).enumerate() {
-            let row = &mut data[y * stride..y * stride + w as usize * 4];
-            for (d, p) in row.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0) {
-                let px = (u32::from(p[0]) << 16) | (u32::from(p[1]) << 8) | u32::from(p[2]);
-                d.copy_from_slice(&px.to_ne_bytes());
-            }
-        }
-    }
+    let env = wallpaper::Environment::new(look.state, look.sun);
+    wallpaper::render(wallpaper::SceneId::FujiDawnLake, &env, 0.0, w as u32, h as u32, &mut rgba);
+    let surface = crate::wallpaper::surface(&rgba, w, h)?;
     surface.set_device_scale(f64::from(scale), f64::from(scale));
     Some(surface)
 }
@@ -230,7 +231,7 @@ fn style_picker(ctx: &Ctx, col: &gtk::Box) {
             return;
         };
         if c.config.get().appearance.style != *style {
-            c.config.update(|cfg| cfg.apply_style(*style));
+            c.config.update(|cfg| select_style(cfg, *style));
         }
     });
     form::on_config(ctx, &grid, move |g, cfg| select(g, cfg.appearance.style));
@@ -245,9 +246,48 @@ fn style_picker(ctx: &Ctx, col: &gtk::Box) {
 pub fn page(ctx: &Ctx) -> gtk::Widget {
     let (sw, col) = form::page();
 
+    heading(&col, "Interface");
     style_picker(ctx, &col);
+    group(
+        &col,
+        "Type",
+        &[
+            row(
+                "Interface font",
+                &form::text(ctx, 16, |c| c.appearance.ui_font.clone(), |c, v| c.appearance.ui_font = v),
+                "",
+            ),
+            row(
+                "Monospace font",
+                &form::text(ctx, 16, |c| c.appearance.mono_font.clone(), |c, v| c.appearance.mono_font = v),
+                "Used for numbers, keycaps and terminals.",
+            ),
+            row(
+                "Font size",
+                &form::spin(
+                    ctx,
+                    (7.0, 16.0, 0.5),
+                    1,
+                    |c| f64::from(c.appearance.font_size),
+                    |c, v| c.appearance.font_size = v as f32,
+                ),
+                "Points. Missing fonts fall back to the system sans and mono.",
+            ),
+        ],
+    );
+    group(
+        &col,
+        "Motion",
+        &[row(
+            "Animations",
+            &form::switch(ctx, |c| c.appearance.animations, |c, v| c.appearance.animations = v).widget,
+            "Short cross-fades between views; off switches instantly.",
+        )],
+    );
 
-    col.append(&widgets::section("Mode"));
+    heading(&col, "Time of day");
+
+    col.append(&widgets::section("Phase"));
     let grid = gtk::FlowBox::builder()
         .selection_mode(gtk::SelectionMode::Single)
         .activate_on_single_click(true)
@@ -261,7 +301,7 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     let now = ctx.clock.now();
     let sched = schedule(&ctx.config.get(), &now);
     let mut cards = Vec::with_capacity(5);
-    let (child, c) = card(Icon::Adaptive, "Adaptive", adaptive_look(&sched, &now));
+    let (child, c) = card(Icon::Adaptive, "Automatic", adaptive_look(&sched, &now));
     grid.append(&child);
     cards.push(c);
     for p in Phase::ALL {
@@ -403,8 +443,6 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
         let a = &ctx.config.get().appearance;
         clear.set_sensitive(a.latitude.is_some() || a.longitude.is_some());
     }
-    group(&col, "Schedule", &sched_rows);
-
     let lapse = ctx.preview.then(|| {
         let seg = Segmented::new(&[(None, "1×"), (None, "60×"), (None, "600×")]);
         seg.set_tooltips(&["Real time", "One hour per minute", "Ten hours per minute"]);
@@ -418,6 +456,14 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
         seg.widget.set_hexpand(false);
         seg
     });
+    if let Some(seg) = &lapse {
+        sched_rows.push(row(
+            "Time-lapse",
+            &seg.widget,
+            "Preview only: runs the appearance clock faster to watch phases change.",
+        ));
+    }
+    group(&col, "Schedule", &sched_rows);
 
     let refresh = {
         let (c, info, cards, lapse) = (ctx.clone(), schedule_info.downgrade(), cards.clone(), lapse.clone());
@@ -459,46 +505,8 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
     });
     form::on_config(ctx, &schedule_info, move |_, _| r());
 
-    group(
-        &col,
-        "Type",
-        &[
-            row(
-                "Interface font",
-                &form::text(ctx, 16, |c| c.appearance.ui_font.clone(), |c, v| c.appearance.ui_font = v),
-                "",
-            ),
-            row(
-                "Monospace font",
-                &form::text(ctx, 16, |c| c.appearance.mono_font.clone(), |c, v| c.appearance.mono_font = v),
-                "Used for numbers, keycaps and terminals.",
-            ),
-            row(
-                "Font size",
-                &form::spin(
-                    ctx,
-                    (7.0, 16.0, 0.5),
-                    1,
-                    |c| f64::from(c.appearance.font_size),
-                    |c, v| c.appearance.font_size = v as f32,
-                ),
-                "Points. Missing fonts fall back to the system sans and mono.",
-            ),
-        ],
-    );
-    let mut motion = vec![row(
-        "Animations",
-        &form::switch(ctx, |c| c.appearance.animations, |c, v| c.appearance.animations = v).widget,
-        "Short cross-fades between views; off switches instantly.",
-    )];
-    if let Some(seg) = &lapse {
-        motion.push(row(
-            "Time-lapse",
-            &seg.widget,
-            "Preview only: runs the appearance clock faster to watch phases change.",
-        ));
-    }
-    group(&col, "Motion", &motion);
+    heading(&col, "Wallpaper");
+    crate::wallpaper::build(ctx, &col);
     sw.upcast()
 }
 
@@ -525,6 +533,8 @@ fn schedule_text(cfg: &Config, s: &DaySchedule, now: &LocalTime) -> String {
 
 #[cfg(test)]
 mod tests {
+    use mojave_core::wallpaper::{Scaling, SceneId, WallpaperSource};
+
     use super::*;
 
     #[test]
@@ -541,6 +551,20 @@ mod tests {
     fn mode_indices_round_trip() {
         for i in 0..5 {
             assert_eq!(mode_index(mode_at(i)), i);
+        }
+    }
+
+    #[test]
+    fn style_change_leaves_wallpaper_untouched() {
+        let mut cfg = Config::default();
+        cfg.wallpaper.source = WallpaperSource::Scene(SceneId::CliffVillageSea);
+        cfg.wallpaper.scaling = Scaling::Tile;
+        cfg.wallpaper.fps = 9;
+        let before = cfg.wallpaper.clone();
+        for style in UiStyle::ALL {
+            select_style(&mut cfg, style);
+            assert_eq!(cfg.appearance.style, style);
+            assert_eq!(cfg.wallpaper, before);
         }
     }
 }

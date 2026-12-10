@@ -19,10 +19,50 @@ pub fn primary<'a>(outputs: &'a [OutputInfo], config: &Displays) -> Option<&'a O
     on().find(|o| config.output(&o.name).primary).or_else(|| on().find(|o| o.primary)).or_else(|| on().next())
 }
 
+fn name_key(name: &str) -> String {
+    name.split(['-', '_', '.'])
+        .enumerate()
+        .filter(|(i, t)| *i == 0 || !t.eq_ignore_ascii_case("a"))
+        .map(|(_, t)| t.to_ascii_lowercase())
+        .collect()
+}
+
+fn unclaimed<'a>(outputs: &'a [OutputInfo], config: &Displays, claimed: &[&str]) -> Vec<&'a OutputInfo> {
+    outputs
+        .iter()
+        .filter(|o| o.connected && !config.outputs.contains_key(&o.name) && !claimed.contains(&o.name.as_str()))
+        .collect()
+}
+
+pub fn remap(outputs: &[OutputInfo], config: &Displays) -> Displays {
+    let mut result = config.clone();
+    let mut claimed: Vec<&str> = Vec::new();
+    let mut unmatched: Vec<&str> = Vec::new();
+    for name in config.outputs.keys().map(String::as_str).filter(|n| !outputs.iter().any(|o| o.name == *n)) {
+        match unclaimed(outputs, config, &claimed).into_iter().find(|o| name_key(&o.name) == name_key(name)) {
+            Some(o) => {
+                claimed.push(&o.name);
+                if let Some(c) = result.outputs.remove(name) {
+                    result.outputs.insert(o.name.clone(), c);
+                }
+            }
+            None => unmatched.push(name),
+        }
+    }
+    if let ([name], [only]) = (&unmatched[..], &unclaimed(outputs, config, &claimed)[..])
+        && let Some(c) = result.outputs.remove(*name)
+    {
+        result.outputs.insert(only.name.clone(), c);
+    }
+    result
+}
+
 pub fn plan(outputs: &[OutputInfo], config: &Displays) -> Result<Vec<Plan>, String> {
     if !outputs.iter().any(|o| o.connected) {
         return Err("no display is connected".into());
     }
+    let remapped = remap(outputs, config);
+    let config = &remapped;
     let Some(primary) = primary(outputs, config) else {
         return Err("refusing to switch off every display".into());
     };
@@ -242,5 +282,102 @@ mod tests {
         let err = plan(&laptop_and_hdmi(), &config(&[("eDP-1", off.clone()), ("HDMI-1", off)])).unwrap_err();
         assert!(err.contains("every display"));
         assert!(plan(&[output("DP-1", false, None, &[])], &Displays::default()).is_err());
+    }
+
+    fn primary_at(mode: Option<Resolution>) -> OutputConfig {
+        OutputConfig { primary: true, mode, ..Default::default() }
+    }
+
+    #[test]
+    fn renamed_outputs_keep_their_settings() {
+        let renames = [
+            ("Virtual-1", "Virtual1"),
+            ("Virtual1", "Virtual-1"),
+            ("HDMI-1", "HDMI-A-1"),
+            ("HDMI-A-2", "HDMI-2"),
+            ("eDP-1", "eDP1"),
+        ];
+        for (configured, actual) in renames {
+            let outputs = vec![output(actual, true, Some((0, 0)), &[(1920, 1080), (1280, 720)])];
+            let plans = plan(&outputs, &config(&[(configured, primary_at(Some(res(1280, 720))))])).unwrap();
+            assert_eq!(
+                plans,
+                [Plan { name: actual.into(), setting: Setting::Primary { mode: Some(res(1280, 720)) } }],
+                "{configured} -> {actual}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_single_configured_output_follows_the_single_connected_one() {
+        let outputs = vec![output("Virtual-1", true, Some((0, 0)), &[(1920, 1080), (1024, 768)])];
+        let plans = plan(&outputs, &config(&[("DVI-D-0", primary_at(Some(res(1024, 768))))])).unwrap();
+        assert_eq!(plans[0].setting, Setting::Primary { mode: Some(res(1024, 768)) });
+    }
+
+    #[test]
+    fn remapping_never_steals_a_known_or_already_configured_output() {
+        let outputs = laptop_and_hdmi();
+        let remapped = remap(&outputs, &config(&[("HDMI-1", primary_at(None))]));
+        assert!(remapped.outputs.contains_key("HDMI-1") && remapped.outputs.len() == 1, "known names stay");
+
+        let docked = vec![output("eDP-1", true, Some((0, 0)), &[(1920, 1080)]), output("HDMI-1", false, None, &[])];
+        let remapped = remap(&docked, &config(&[("HDMI-1", primary_at(None))]));
+        assert!(remapped.outputs.contains_key("HDMI-1"), "an unplugged monitor's settings stay with it");
+        assert!(!remapped.outputs.contains_key("eDP-1"));
+
+        let two = vec![output("Virtual-1", true, None, &[(800, 600)]), output("Virtual-2", true, None, &[(800, 600)])];
+        let remapped = remap(&two, &config(&[("DP-9", primary_at(None))]));
+        assert!(remapped.outputs.contains_key("DP-9"), "two candidates are ambiguous: nothing moves");
+
+        let own = OutputConfig::default();
+        let remapped = remap(&two, &config(&[("Virtual-1", own), ("Virtual2", primary_at(None))]));
+        assert!(remapped.outputs.contains_key("Virtual-1") && remapped.outputs["Virtual-2"].primary);
+        assert!(!remapped.outputs.contains_key("Virtual2"));
+    }
+
+    #[test]
+    fn unavailable_monitors_and_unsupported_modes_are_ignored() {
+        let outputs = laptop_and_hdmi();
+        let gone = OutputConfig { mode: Some(res(3840, 2160)), placement: Placement::Left, ..Default::default() };
+        let edp = primary_at(Some(res(2560, 1600)));
+        let entries = [("DP-4", gone), ("eDP-1", edp), ("HDMI-1", OutputConfig::default())];
+        let plans = plan(&outputs, &config(&entries)).unwrap();
+        assert_eq!(plans[0].setting, Setting::Primary { mode: None }, "unsupported mode falls back");
+        assert_eq!(plans[1].setting, placed(Placement::Right, "eDP-1", None));
+        assert_eq!(plans.len(), 2, "DP-4 and the unplugged DP-1 are not planned");
+    }
+
+    #[test]
+    fn outputs_without_edid_modes_are_matched_by_name_only() {
+        let outputs = vec![output("Virtual-1", true, None, &[]), output("DVI-0", true, None, &[])];
+        let entries = [("Virtual-1", primary_at(Some(res(1920, 1080)))), ("DVI-0", OutputConfig::default())];
+        let plans = plan(&outputs, &config(&entries)).unwrap();
+        assert_eq!(plans[0].setting, Setting::Primary { mode: None });
+        assert_eq!(plans[1].setting, placed(Placement::Right, "Virtual-1", None));
+    }
+
+    #[test]
+    fn multiple_monitors_restore_with_renamed_connectors() {
+        let outputs = vec![
+            output("DP-1", true, Some((0, 0)), &[(2560, 1440), (1920, 1080)]),
+            output("HDMI-A-1", true, None, &[(1920, 1080), (1280, 720)]),
+        ];
+        let left = OutputConfig { placement: Placement::Left, mode: Some(res(1280, 720)), ..Default::default() };
+        let plans = plan(&outputs, &config(&[("DP-1", primary_at(Some(res(1920, 1080)))), ("HDMI-1", left)])).unwrap();
+        assert_eq!(
+            plans,
+            [
+                Plan { name: "DP-1".into(), setting: Setting::Primary { mode: Some(res(1920, 1080)) } },
+                Plan { name: "HDMI-A-1".into(), setting: placed(Placement::Left, "DP-1", Some(res(1280, 720))) },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_that_disables_the_only_output_is_refused_not_applied() {
+        let outputs = vec![output("Virtual-1", true, Some((0, 0)), &[(1024, 768)])];
+        let off = OutputConfig { enabled: false, ..Default::default() };
+        assert!(plan(&outputs, &config(&[("Virtual1", off)])).is_err());
     }
 }

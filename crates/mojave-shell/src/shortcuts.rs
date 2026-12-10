@@ -1,11 +1,13 @@
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene};
 use mojave_core::config::{Action, Keybinding};
 use mojave_ui::shortcuts::{self, Row};
-use mojave_ui::widgets::{button as text_button, caption, empty_state, hbox, kbd, label, section, spacer, vbox};
+use mojave_ui::widgets::{
+    Gap, button as text_button, caption, empty_state, hbox, hstack, kbd, label, section, spacer, vbox,
+};
 use mojave_ui::{Ctx, Icon, IconView};
 
 use crate::keys;
@@ -14,26 +16,7 @@ const MARGIN: i32 = 24;
 const COLUMN_WIDTH: i32 = 320;
 const COLUMN_GAP: i32 = 20;
 
-const CSS: &str = "
-.mj-shortcuts-head { padding: 8px 10px 8px 14px; border-bottom: 1px solid @mj_border; }
-.mj-shortcuts-body { padding: 2px 14px 14px 14px; }
-.mj-shortcuts .mj-row { min-height: 24px; padding: 1px 4px 1px 10px; }
-.mj-shortcuts .mj-kbd { min-height: 16px; padding: 0 5px; }
-";
-
-fn install_css() {
-    thread_local!(static DONE: Cell<bool> = const { Cell::new(false) });
-    if DONE.with(|d| d.replace(true)) {
-        return;
-    }
-    let Some(display) = gdk::Display::default() else { return };
-    let provider = gtk::CssProvider::new();
-    provider.load_from_string(CSS);
-    gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
-}
-
 pub fn button(ctx: &Ctx, bar: &gtk::Widget) -> gtk::MenuButton {
-    install_css();
     let body = hbox(COLUMN_GAP);
     body.add_css_class("mj-shortcuts-body");
     let scroller = gtk::ScrolledWindow::builder()
@@ -43,8 +26,9 @@ pub fn button(ctx: &Ctx, bar: &gtk::Widget) -> gtk::MenuButton {
         .child(&body)
         .build();
 
-    let head = hbox(8);
+    let head = hstack(Gap::Lg);
     head.add_css_class("mj-shortcuts-head");
+    head.add_css_class("mj-header");
     head.append(&IconView::decorative(Icon::Keyboard, 14).widget);
     head.append(&label("Keyboard shortcuts", &["mj-heading"]));
     head.append(&spacer());
@@ -199,7 +183,7 @@ fn fill(body: &gtk::Box, bindings: &[Keybinding], preview: bool, columns: usize)
 }
 
 fn row_widget(row: &Row, preview: bool) -> gtk::Box {
-    let line = hbox(12);
+    let line = hstack(Gap::Xl);
     line.add_css_class("mj-row");
     let name = label(&row.label, &[]);
     name.set_hexpand(true);
@@ -210,7 +194,7 @@ fn row_widget(row: &Row, preview: bool) -> gtk::Box {
         if i > 0 {
             line.append(&label("or", &["mj-caption"]));
         }
-        let caps = hbox(3);
+        let caps = hstack(Gap::Xs);
         caps.set_valign(gtk::Align::Center);
         let chord: Vec<String> =
             chord.iter().cloned().map(|k| if preview { keys::preview_keycap(k) } else { k }).collect();

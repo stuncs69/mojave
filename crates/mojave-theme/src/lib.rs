@@ -1,5 +1,8 @@
 pub mod color;
 pub mod export;
+#[cfg(feature = "images")]
+pub mod library;
+mod scene;
 pub mod wallpaper;
 
 use mojave_core::phase::{Phase, PhaseState, Sun};
@@ -16,22 +19,6 @@ pub struct Palette {
     pub accent2: Rgb,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Sky {
-    pub zenith: Rgb,
-    pub horizon: Rgb,
-    pub sun: Rgb,
-    pub glow: f32,
-    pub land: [Rgb; 4],
-    pub stars: f32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PhaseColors {
-    pub palette: Palette,
-    pub sky: Sky,
-}
-
 const fn rgb(v: u32) -> Rgb {
     Rgb::hex(v)
 }
@@ -45,76 +32,33 @@ pub const GRAPHITE: Palette = Palette {
     accent2: rgb(0x84958B),
 };
 
-pub fn phase_colors(phase: Phase) -> PhaseColors {
+pub fn phase_palette(phase: Phase) -> Palette {
     match phase {
-        Phase::Dawn => PhaseColors {
-            palette: Palette {
-                bg: rgb(0xCEC6B9),
-                surface: rgb(0xE3DDD3),
-                elevated: rgb(0xEDE8E0),
-                fg: rgb(0x2A2623),
-                accent: rgb(0xA14B37),
-                accent2: rgb(0x687A6E),
-            },
-            sky: Sky {
-                zenith: rgb(0x707C8A),
-                horizon: rgb(0xE6C9AA),
-                sun: rgb(0xF4E4CC),
-                glow: 0.55,
-                land: [rgb(0xC0A794), rgb(0x9A8070), rgb(0x6E5A4F), rgb(0x463A35)],
-                stars: 0.0,
-            },
+        Phase::Dawn => Palette {
+            bg: rgb(0xCEC6B9),
+            surface: rgb(0xE3DDD3),
+            elevated: rgb(0xEDE8E0),
+            fg: rgb(0x2A2623),
+            accent: rgb(0xA14B37),
+            accent2: rgb(0x687A6E),
         },
-
-        Phase::Daylight => PhaseColors {
-            palette: Palette {
-                bg: rgb(0xC9CDD0),
-                surface: rgb(0xDEE1E3),
-                elevated: rgb(0xE9EBEC),
-                fg: rgb(0x1D2023),
-                accent: rgb(0xA3402F),
-                accent2: rgb(0x5A6E64),
-            },
-            sky: Sky {
-                zenith: rgb(0x8099AD),
-                horizon: rgb(0xD8DDDF),
-                sun: rgb(0xF7F5EE),
-                glow: 0.35,
-                land: [rgb(0xBDB6AA), rgb(0x9C9183), rgb(0x766B5F), rgb(0x4D453E)],
-                stars: 0.0,
-            },
+        Phase::Daylight => Palette {
+            bg: rgb(0xC9CDD0),
+            surface: rgb(0xDEE1E3),
+            elevated: rgb(0xE9EBEC),
+            fg: rgb(0x1D2023),
+            accent: rgb(0xA3402F),
+            accent2: rgb(0x5A6E64),
         },
-
-        Phase::Dusk => PhaseColors {
-            palette: Palette {
-                bg: rgb(0x1A1715),
-                surface: rgb(0x26211E),
-                elevated: rgb(0x362F2A),
-                fg: rgb(0xE7DED3),
-                accent: rgb(0xB86A42),
-                accent2: rgb(0x8B9483),
-            },
-            sky: Sky {
-                zenith: rgb(0x2C3240),
-                horizon: rgb(0xC07A4C),
-                sun: rgb(0xEBA66C),
-                glow: 0.8,
-                land: [rgb(0x7A5444), rgb(0x553A30), rgb(0x382723), rgb(0x1F1716)],
-                stars: 0.15,
-            },
+        Phase::Dusk => Palette {
+            bg: rgb(0x1A1715),
+            surface: rgb(0x26211E),
+            elevated: rgb(0x362F2A),
+            fg: rgb(0xE7DED3),
+            accent: rgb(0xB86A42),
+            accent2: rgb(0x8B9483),
         },
-
-        Phase::Night => PhaseColors {
-            palette: GRAPHITE,
-            sky: Sky {
-                zenith: rgb(0x0C0E10),
-                horizon: rgb(0x231C1D),
-                sun: rgb(0xCFCBC2),
-                glow: 0.12,
-                land: [rgb(0x24262A), rgb(0x1C1E21), rgb(0x151618), rgb(0x0E0F10)],
-                stars: 1.0,
-            },
-        },
+        Phase::Night => GRAPHITE,
     }
 }
 
@@ -131,34 +75,20 @@ impl Palette {
     }
 }
 
-impl Sky {
-    pub fn mix(&self, o: &Sky, t: f32) -> Sky {
-        Sky {
-            zenith: self.zenith.mix(o.zenith, t),
-            horizon: self.horizon.mix(o.horizon, t),
-            sun: self.sun.mix(o.sun, t),
-            glow: self.glow + (o.glow - self.glow) * t,
-            land: std::array::from_fn(|i| self.land[i].mix(o.land[i], t)),
-            stars: self.stars + (o.stars - self.stars) * t,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Appearance {
     pub state: PhaseState,
     pub palette: Palette,
-    pub sky: Sky,
     pub sun: Sun,
 }
 
 impl Appearance {
     pub fn resolve(state: PhaseState, sun: Sun) -> Self {
-        let (a, b) = (phase_colors(state.from), phase_colors(state.to));
+        let (a, b) = (phase_palette(state.from), phase_palette(state.to));
 
-        let flips = (a.palette.surface.luminance() < 0.2) != (b.palette.surface.luminance() < 0.2);
+        let flips = (a.surface.luminance() < 0.2) != (b.surface.luminance() < 0.2);
         let ui_t = if flips { ((state.t - 0.5) * 2.5 + 0.5).clamp(0.0, 1.0) } else { state.t };
-        Self { state, palette: a.palette.mix(&b.palette, ui_t), sky: a.sky.mix(&b.sky, state.t), sun }
+        Self { state, palette: a.mix(&b, ui_t), sun }
     }
 
     pub fn fixed(phase: Phase, sun: Sun) -> Self {
@@ -170,7 +100,6 @@ impl Appearance {
         Appearance {
             state: if t < 1.0 { self.state } else { o.state },
             palette: self.palette.mix(&o.palette, t),
-            sky: self.sky.mix(&o.sky, t),
             sun: Sun {
                 elevation: self.sun.elevation + (o.sun.elevation - self.sun.elevation) * t,
                 progress: self.sun.progress + (o.sun.progress - self.sun.progress) * t,
