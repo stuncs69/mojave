@@ -54,10 +54,10 @@ Laptop only, except 3.4.
    it wakes unlocked: session.log (`devd`), and doctor's devd line.
 2. Press the power button with `hw.acpi.power_button_state=S3`. Expect: as 3.1.
 3. Run `zzz` from a terminal (`doas zzz`). Expect: as 3.1.
-4. `super + Escape`. Expect: the lock screen. Enter a wrong password: it shakes
+4. `super + x`. Expect: the lock screen. Enter a wrong password: it shakes
    or shows an error and stays locked. The right one unlocks. If the password
    is never accepted: login.log (unlock socket, PAM service `mojave-unlock`).
-5. Log in through `startx`-style manual start (README). `super + Escape`.
+5. Log in through `startx`-style manual start (README). `super + x`.
    Expect: the fallback locker (slock). doctor warns "manual session".
 6. Suspend from the power menu in the bar. Expect: locks, then suspends. If the
    menu says permission denied: doctor's doas lines.
@@ -104,7 +104,7 @@ Laptop only, except 3.4.
 Laptop with a wlan device configured in rc.conf (`wlans_iwlwifi0=wlan0`,
 `ifconfig_wlan0="WPA DHCP"`).
 
-1. Quick settings (`super + c`) > Wi-Fi. Expect: nearby networks with signal
+1. Quick settings (`super + space`) > Wi-Fi. Expect: nearby networks with signal
    and lock icons. If "Can't reach wpa_supplicant": doctor's Wi-Fi line.
 2. Join a WPA2 network. Expect: connected within 20 s, the bar shows it, and it
    rejoins after a reboot (saved in /etc/wpa_supplicant.conf).
@@ -158,7 +158,7 @@ Laptop with a wlan device configured in rc.conf (`wlans_iwlwifi0=wlan0`,
 
 ## 13. Window switcher and tray
 
-1. Open three windows on two workspaces. `super + Tab`. Expect: a switcher with
+1. Open three windows on two workspaces. `super + w`. Expect: a switcher with
    all of them; Tab moves, releasing super focuses the window, switching
    workspace when needed. Escape cancels.
 2. Tray: an app that closes to the tray (e.g. a chat client) keeps its icon
@@ -200,7 +200,7 @@ doesn't need them).
    second.
 4. The bar spans the whole primary monitor, also at sizes like 2358x1280:
    `xwininfo -name mojave-shell` shows the monitor's x, y and width.
-5. `super + space` (launcher). Expect: floating, centred on the focused
+5. `super + d` (launcher). Expect: floating, centred on the focused
    monitor, above tiled windows, not in the bar's window list; it doesn't move
    other windows. Escape closes it.
 6. `mojave-control` from a terminal (the bar's own quick settings is a
@@ -210,9 +210,10 @@ doesn't need them).
    right end, the focused window keeps the keyboard (keep typing in an xterm).
    `mojave-notify` from a terminal: an unmanaged window under the bar that
    doesn't take focus.
-8. `super + comma` (Settings), `super + e` (Files), `super + m` (Monitor).
+8. `super + shift + comma` (Settings), `super + e` (Files),
+   `super + shift + Escape` (Monitor).
    Expect: ordinary tiled windows with borders, listed in the bar.
-9. Lock (`super + Escape`) with an xterm focused. Expect: the lock screen
+9. Lock (`super + x`) with an xterm focused. Expect: the lock screen
    covers every monitor, including the bar; keys typed go to the password
    field; nothing reaches the windows below.
 10. Log out. The greeter covers every monitor at its own position, with no
@@ -334,7 +335,7 @@ results.
    stored profile has the default font, login.log has no CSS errors. As USER,
    `ln -s /etc/master.passwd ~/.local/share/mojave/wallpapers/x.png` and pick
    it: nothing outside the session is read; the greeter shows a scene.
-7. `super + Escape`. Expect: the lock screen uses the same style, wallpaper
+7. `super + x`. Expect: the lock screen uses the same style, wallpaper
    (animated when animation is on), clock and fonts as the greeter and desktop.
 8. Log in, log out, lock and unlock while watching for flashes: no frame of a
    different style, palette or wallpaper between greeter, desktop and lock.

@@ -449,11 +449,12 @@ fn build(app: &gtk::Application, opts: &Options) {
             app: "Mojave".into(),
             summary: "Preview session".into(),
             body: format!(
-                "{hw} Super is Ctrl here: {} launcher, {} console, {}–5 workspaces, {} next phase.",
-                keys::preview_label("super + space"),
+                "{hw} Super is Ctrl here: {} launcher, {} console, {}…{} workspaces, {} next phase.",
+                keys::preview_label("super + d"),
                 keys::preview_label("super + Return"),
                 keys::preview_label("super + 1"),
-                keys::preview_label("super + p"),
+                keys::preview_label("super + 0"),
+                keys::preview_label("super + shift + p"),
             ),
             icon: Some("mojave".into()),
             ..Default::default()

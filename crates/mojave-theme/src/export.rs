@@ -219,7 +219,9 @@ mod tests {
         assert!(out.contains("shift + Print\n\tmojavectl action screenshot-area\n"));
         assert_eq!(out.matches("\n# ").count(), c.keybindings.0.len());
         assert!(out.contains("super + shift + 3\n\tbspc node -d '^3'\n"));
-        assert!(out.contains("super + Tab\n\tmojavectl action switch-window\n"));
+        assert!(out.contains("super + w\n\tmojavectl action switch-window\n"));
+        assert!(out.contains("super + shift + 0\n\tbspc node -d '^10'\n"));
+        assert!(out.contains("super + Tab\n\tbspc desktop -f last\n"));
     }
 
     #[test]
@@ -228,7 +230,9 @@ mod tests {
         c.tiling.window_gap = 12;
         let t = Tokens::derive(&GRAPHITE);
         let out = bspwmrc(&c, &t);
-        assert!(out.contains("bspc monitor primary -d 1 2 3 4 5 2>/dev/null || bspc monitor -d 1 2 3 4 5\n"));
+        assert!(out.contains(
+            "bspc monitor primary -d 1 2 3 4 5 6 7 8 9 10 2>/dev/null || bspc monitor -d 1 2 3 4 5 6 7 8 9 10\n"
+        ));
         assert!(out.contains("bspc config remove_unplugged_monitors true\n"));
         assert!(out.contains("\nmojave-supervise mojaved &\nmojave-supervise mojave-shell &\n"));
         assert!(out.contains("bspc config window_gap 12\n"));

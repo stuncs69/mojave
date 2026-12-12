@@ -155,7 +155,7 @@ pub struct Tiling {
 impl Default for Tiling {
     fn default() -> Self {
         Self {
-            workspaces: 5,
+            workspaces: 10,
             window_gap: 8,
             border_width: 1,
             split_ratio: 0.52,
@@ -461,32 +461,34 @@ pub struct Keybindings(pub Vec<Keybinding>);
 impl Default for Keybindings {
     fn default() -> Self {
         use Action::*;
+        const HJKL: [(&str, Direction); 4] =
+            [("h", Direction::West), ("j", Direction::South), ("k", Direction::North), ("l", Direction::East)];
         let mut v = vec![
             kb("super + Return", Terminal),
-            kb("super + space", Launcher),
-            kb("super + c", ControlCenter),
+            kb("super + d", Launcher),
+            kb("super + space", ControlCenter),
             kb("super + n", Notifications),
-            kb("super + comma", Settings),
+            kb("super + shift + comma", Settings),
             kb("super + e", Files),
-            kb("super + m", Monitor),
+            kb("super + shift + Escape", Monitor),
             kb("super + q", Close),
-            kb("super + f", ToggleMonocle),
-            kb("super + p", NextPhase),
+            kb("super + m", ToggleMonocle),
+            kb("super + shift + p", NextPhase),
             kb("super + slash", Shortcuts),
-            kb("super + Tab", SwitchWindow),
+            kb("super + w", SwitchWindow),
         ];
-        for (key, dir) in
-            [("h", Direction::West), ("j", Direction::South), ("k", Direction::North), ("l", Direction::East)]
-        {
+        for (key, dir) in HJKL {
             v.push(kb(&format!("super + {key}"), Focus(dir)));
             v.push(kb(&format!("super + shift + {key}"), Swap(dir)));
         }
-        for n in 1..=5 {
-            v.push(kb(&format!("super + {n}"), Workspace(n)));
-            v.push(kb(&format!("super + shift + {n}"), MoveToWorkspace(n)));
+        for n in 1..=10 {
+            let key = n % 10;
+            v.push(kb(&format!("super + {key}"), Workspace(n)));
+            v.push(kb(&format!("super + shift + {key}"), MoveToWorkspace(n)));
         }
         v.extend([
-            kb("super + Escape", Lock),
+            kb("super + x", Lock),
+            kb("super + alt + q", Logout),
             kb("XF86AudioRaiseVolume", VolumeUp),
             kb("XF86AudioLowerVolume", VolumeDown),
             kb("XF86AudioMute", ToggleMute),
@@ -500,6 +502,56 @@ impl Default for Keybindings {
             kb("shift + Print", Screenshot(ScreenshotMode::Area)),
             kb("super + shift + s", Screenshot(ScreenshotMode::Area)),
         ]);
+        let exec = |chord: &str, cmd: &str| kb(chord, Exec(cmd.into()));
+        v.extend([
+            exec("super + Escape", "mojavectl generate sxhkd --write && pkill -USR1 -x sxhkd"),
+            exec("super + alt + r", "bspc wm -r"),
+            exec("super + shift + q", "bspc node -k"),
+            exec("super + y", "bspc node newest.marked.local -n newest.!automatic.local"),
+            exec("super + g", "bspc node -s biggest.window"),
+            exec("super + t", "bspc node -t tiled"),
+            exec("super + shift + t", "bspc node -t pseudo_tiled"),
+            exec("super + s", "bspc node -t floating"),
+            exec("super + f", "bspc node -t fullscreen"),
+            exec("super + shift + space", "bspc node -t ~floating"),
+            exec("super + ctrl + m", "bspc node -g marked"),
+            exec("super + ctrl + x", "bspc node -g locked"),
+            exec("super + ctrl + y", "bspc node -g sticky"),
+            exec("super + ctrl + z", "bspc node -g private"),
+            exec("super + p", "bspc node -f @parent"),
+            exec("super + b", "bspc node -f @brother"),
+            exec("super + comma", "bspc node -f @first"),
+            exec("super + period", "bspc node -f @second"),
+            exec("super + c", "bspc node -f next.local.!hidden.window"),
+            exec("super + shift + c", "bspc node -f prev.local.!hidden.window"),
+            exec("super + bracketleft", "bspc desktop -f prev.local"),
+            exec("super + bracketright", "bspc desktop -f next.local"),
+            exec("super + grave", "bspc node -f last"),
+            exec("super + Tab", "bspc desktop -f last"),
+            exec("super + o", "bspc wm -h off; bspc node older -f; bspc wm -h on"),
+            exec("super + i", "bspc wm -h off; bspc node newer -f; bspc wm -h on"),
+        ]);
+        for (key, dir) in HJKL {
+            v.push(exec(&format!("super + ctrl + {key}"), &format!("bspc node -p {}", dir.bspc())));
+        }
+        for n in 1..=9 {
+            v.push(exec(&format!("super + ctrl + {n}"), &format!("bspc node -o 0.{n}")));
+        }
+        v.extend([
+            exec("super + ctrl + space", "bspc node -p cancel"),
+            exec("super + ctrl + shift + space", "bspc query -N -d | xargs -I id -n 1 bspc node id -p cancel"),
+        ]);
+        let resize = [
+            ("h", "left -20 0", "right -20 0", "Left", "-20 0"),
+            ("j", "bottom 0 20", "top 0 20", "Down", "0 20"),
+            ("k", "top 0 -20", "bottom 0 -20", "Up", "0 -20"),
+            ("l", "right 20 0", "left 20 0", "Right", "20 0"),
+        ];
+        for (key, expand, contract, arrow, step) in resize {
+            v.push(exec(&format!("super + alt + {key}"), &format!("bspc node -z {expand}")));
+            v.push(exec(&format!("super + alt + shift + {key}"), &format!("bspc node -z {contract}")));
+            v.push(exec(&format!("super + {arrow}"), &format!("bspc node -v {step}")));
+        }
         Keybindings(v)
     }
 }
@@ -738,11 +790,19 @@ mod tests {
         assert_eq!(chords(&Action::Screenshot(ScreenshotMode::Area)), ["shift + Print", "super + shift + s"]);
         assert!(chords(&Action::Workspace(1)).is_empty());
         assert_eq!(chords(&Action::Shortcuts), ["super + slash"]);
-        assert_eq!(chords(&Action::SwitchWindow), ["super + Tab"]);
+        assert_eq!(chords(&Action::SwitchWindow), ["super + w"]);
 
         let mut saved = c.clone();
         saved.keybindings.0.retain(|kb| kb.action != Action::ToggleMute);
         assert_eq!(Config::from_toml(&saved.to_toml()).unwrap(), saved);
+    }
+
+    #[test]
+    fn default_chords_are_unique() {
+        let defaults = Keybindings::default().0;
+        for (i, a) in defaults.iter().enumerate() {
+            assert!(!defaults[i + 1..].iter().any(|b| same_chord(&a.chord, &b.chord)), "`{}` is bound twice", a.chord);
+        }
     }
 
     #[test]
@@ -753,8 +813,7 @@ mod tests {
         let actions: Vec<&Action> = c.keybindings.0.iter().map(|kb| &kb.action).collect();
         assert_eq!(actions, [&Action::Close, &Action::SwitchWindow]);
 
-        let taken =
-            "version = 2\n\n[[keybindings]]\nchord = \"super+Tab\"\naction = { do = \"exec\", arg = \"rofi\" }\n";
+        let taken = "version = 2\n\n[[keybindings]]\nchord = \"super+w\"\naction = { do = \"exec\", arg = \"rofi\" }\n";
         let c = Config::from_toml(taken).unwrap();
         assert!(c.keybindings.0.iter().all(|kb| kb.action != Action::SwitchWindow));
 

@@ -284,16 +284,29 @@ mod tests {
         let titles: Vec<_> = groups.iter().map(|(g, _)| *g).collect();
         assert_eq!(
             titles,
-            [Group::Apps, Group::Windows, Group::Workspaces, Group::Media, Group::Screenshots, Group::Session]
+            [
+                Group::Apps,
+                Group::Windows,
+                Group::Workspaces,
+                Group::Media,
+                Group::Screenshots,
+                Group::Session,
+                Group::Commands
+            ]
         );
         let (_, ws) = &groups[2];
         assert_eq!(
             ws,
             &[
-                Row { label: "Go to workspace 1–5".into(), chords: vec![vec!["Super".into(), "1–5".into()]] },
+                Row { label: "Go to workspace 1–9".into(), chords: vec![vec!["Super".into(), "1–9".into()]] },
+                Row { label: "Go to workspace 10".into(), chords: vec![vec!["Super".into(), "0".into()]] },
                 Row {
-                    label: "Move window to workspace 1–5".into(),
-                    chords: vec![vec!["Super".into(), "Shift".into(), "1–5".into()]],
+                    label: "Move window to workspace 1–9".into(),
+                    chords: vec![vec!["Super".into(), "Shift".into(), "1–9".into()]],
+                },
+                Row {
+                    label: "Move window to workspace 10".into(),
+                    chords: vec![vec!["Super".into(), "Shift".into(), "0".into()]],
                 },
             ]
         );
