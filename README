@@ -1,201 +1,87 @@
 Mojave Adaptive
 ===============
 
-Mojave Adaptive is a lightweight desktop environment for FreeBSD, built
-around bspwm, sxhkd and picom, written in Rust and GTK4. Its appearance
-follows the time of day through four phases: dawn, daylight, dusk and night.
+A lightweight desktop environment for FreeBSD, built on bspwm, sxhkd and
+picom and written in Rust and GTK4. Its look follows the time of day: dawn,
+daylight, dusk and night.
 
-Building
---------
+Quick Start
+-----------
 
-Requires Rust 1.85 or newer and GTK 4.14 or newer. On FreeBSD:
+* Build: cargo build --release
+* Install, as root: sh dist/freebsd/install.sh -u USER
+* Start: service mojave_login start
+* Check the setup: mojavectl doctor
+* Update: git pull, build, run install.sh again, log in again
+* Preview in a window, on any host with GTK:
+  cargo run -p mojave-shell -- --preview
 
-    pkg install rust pkgconf gtk4
-    cargo build --release
-
-The daemon's D-Bus services (tray, notifications from other apps, idle
-inhibit) are on by default; `--no-default-features` on mojaved drops them.
-
-Installing on FreeBSD
----------------------
-
-From the repository root, as root:
-
-    sh dist/freebsd/install.sh -u USER
-
-USER is the person who will use the desktop. The script can be run again
-at any time; each step checks first and prints what it changed. Options:
--P skips 'pkg install', and a last argument names the build directory
-(default target/release).
-
-It installs:
-
-  - packages: doas dbus gtk4 bspwm sxhkd picom xorg-minimal
-    xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
-    xdg-utils shared-mime-info alacritty maim xclip libXext slock
-    fusefs-exfat fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
-    hicolor-icon-theme
-  - the Mojave binaries, mojave-session and mojave-supervise in
-    /usr/local/bin, mojave-login in /usr/local/sbin, its rc.d script,
-    the pam.d files mojave and mojave-unlock, the Files desktop entry
-    (so xdg-open opens folders in Mojave Files),
-    /usr/local/etc/mojave/login.toml (kept if present), and LICENSE and
-    THIRD_PARTY_NOTICES in /usr/local/share/doc/mojave
-  - /var/db/mojave/profiles (root:_mojave 0750) for the login screen's
-    per-user appearance profiles
-
-and sets up:
-
-  - doas: password-less rules for group wheel, limited to the exact
-    commands Mojave runs (zzz, shutdown -r/-p now, sysrc powerd_flags=...,
-    service powerd restart, service netif start/stop wlan0-3,
-    sysctl hw.snd.default_unit=0-15, automount -u). They sit between
-    '# BEGIN mojave' and '# END mojave' at the end of
-    /usr/local/etc/doas.conf; the rest of the file is kept, and the new
-    file is checked with 'doas -C' before it replaces the old one.
-  - /etc/wpa_supplicant.conf: a control socket in /var/run/wpa_supplicant
-    for group wheel, and update_config=1, each only if missing
-  - /etc/sysctl.conf: hw.acpi.lid_switch_state=S3 when the machine
-    supports S3 and the file doesn't set it already
-  - rc.conf: mojave_login, dbus, powerd and autofs enabled; fusefs in
-    kld_list
-  - autofs: USB media under /media, through /etc/autofs/special_media_mojave,
-    which makes FAT and exFAT sticks writable for group operator
-  - USER joins wheel (doas rules, Wi-Fi; wheel members can also su to
-    root), video (/dev/backlight and /dev/dri are root:video 0660, so no
-    devfs rules are needed) and operator (USB media)
-
-Graphics drivers depend on the hardware and aren't installed: for Intel or
-AMD GPUs, 'pkg install drm-kmod' and add i915kms or amdgpu to kld_list.
-Then start the login screen with 'service mojave_login start', log in, and
-run 'mojavectl doctor' in a terminal: it checks every item above and the
-desktop session, and prints a fix for each problem. SKIP marks hardware
-the machine doesn't have. dist/freebsd/TESTING.md is the checklist for a
-new machine.
-
-Running
--------
-
-The whole desktop can be previewed inside a single window, on any host
-with GTK:
-
-    cargo run -p mojave-shell -- --preview
-
-On a real session, start mojave-session (installed from dist/ to
-/usr/local/bin); mojave-login does this for you. It generates the X11
-configuration, exports MOJAVE_SESSION_ID and starts bspwm under a D-Bus
-session bus. By hand:
-
-    mojavectl generate bspwm --write
-    mojavectl generate sxhkd --write
-    mojavectl generate picom --write
-    mojavectl generate alacritty --write
-    export MOJAVE_SESSION_ID="$(date +%s).$$"
-    exec dbus-launch --exit-with-session bspwm -c ~/.config/mojave/bspwmrc
-
-The generated bspwmrc runs mojaved and mojave-shell under
-mojave-supervise, which restarts them when they crash. After five crashes
-in a row, each within ten seconds of starting, it gives up, says so in
-~/.local/state/mojave/session.log and, when mojaved is still running, in a
-notification; 'bspc wm -r' starts it again. bspwmrc runs again on every
-'bspc wm -r', and a per-user lock keeps that from starting second copies.
-
-mojaved starts the XDG autostart entries (~/.config/autostart,
-/etc/xdg/autostart, /usr/local/etc/xdg/autostart) once per
-MOJAVE_SESSION_ID, so restarting mojaved doesn't start them again.
-
-The bar is an unmanaged dock; mojave-shell sets bspwm's top_padding for
-it. The launcher and control centre float; notifications are unmanaged.
-
-mojaved draws the wallpaper for each monitor onto the root window, natively
-(no external wallpaper tool). See "Wallpapers" below.
-
-appearance.renderer (auto, gl, vulkan, cairo) picks the GTK renderer;
-auto uses cairo when the X server has no DRI3 or no /dev/dri render node.
-
-The terminal is alacritty, started with ~/.config/mojave/alacritty/alacritty.toml.
-That file loads the phase palette, font and background opacity from phase.toml
-next to it (mojaved rewrites it as the phase changes), then your own
-~/.config/alacritty/alacritty.toml, so your settings take precedence.
-
-Settings › Appearance › Transparency sets how opaque the backgrounds of the
-terminal and of Files, Monitor and Settings are (30–100 %, default 94 %); text
-stays solid. It needs picom; without a compositor the windows stay opaque.
-
-    mojavectl config set appearance.background_opacity 85
-
-Interface styles
-----------------
-
-Four styles change the look and feel: shape, density, depth, type and motion.
-Colors always follow the phase.
-
-    modern   flat and compact, with hairline borders (the default)
-    classic  raised buttons and sunken fields; no animations
-    soft     rounded and roomy, with a floating bar; for touchpads and HiDPI
-    console  monospace text, dense rows and keyboard hints; no icons
-
-Pick one in Settings âº Appearance, or run
-
-    mojavectl config set appearance.style soft
-
-The change applies right away. Choosing a style in Settings also sets the bar
-height, window gap, border width and corner radius to the style's values;
-you can still adjust those afterwards.
-
-The interface style never changes the wallpaper, and the wallpaper never
-changes the style.
-
-Wallpapers
-----------
-
-Four adaptive wallpapers ship with Mojave, ported natively to Rust from the
-ASCII Magic library (MIT; see THIRD_PARTY_NOTICES): Fuji Dawn Lake, Neon
-Harbour Ferry, Redwood Forest Light and Whitewashed Cliff Village. Each one
-has its own dawn, daylight, dusk and night, follows the phase and animates
-gently. They need no network access.
-
-    mojavectl config set wallpaper.source cliff-village-sea
-    mojavectl config set wallpaper.animate false
-    mojavectl config set wallpaper.fps 3
-    mojavectl wallpaper --scene fuji-dawn-lake --phase night -o fuji.png
-
-Settings › Appearance › Wallpaper imports PNG, JPEG and WebP pictures into
-~/.local/share/mojave/wallpapers, so moving the original doesn't matter.
-Pictures are shown as they are (fill, fit, stretch, center or tile), never
-tinted by the phase.
-
-Login screen
+Requirements
 ------------
 
-Each session publishes a small, validated appearance profile (style, phase
-mode, fonts, wallpaper choice, display layout; no paths) to mojave-login,
-which stores it as /var/db/mojave/profiles/<uid>.toml (root:_mojave 0640).
-The greeter starts with the last user's profile, restores that display
-layout, and follows the selected user. An imported wallpaper is shown on the
-login screen as a downscaled copy unless wallpaper.login_screen is off.
-login.toml's style applies only until a user has logged in.
+* Rust 1.85 or newer and GTK 4.14 or newer: pkg install rust pkgconf gtk4
+* Intel or AMD graphics: pkg install drm-kmod, then add i915kms or amdgpu
+  to kld_list
+* Without D-Bus (tray, notifications from other apps, idle inhibit): build
+  mojaved with --no-default-features
+
+Installing
+----------
+
+install.sh is safe to run again; each step checks first and prints what it
+changed.
+
+* -u USER: adds USER to wheel, video and operator
+* -P: skips pkg install
+* Last argument: the build directory (default target/release)
+
+Besides packages and binaries, it touches:
+
+* /usr/local/etc/doas.conf: password-less rules for wheel, limited to the
+  commands Mojave runs, between '# BEGIN mojave' and '# END mojave'
+* /etc/rc.conf: mojave_login, dbus, powerd and autofs; fusefs in kld_list
+* /etc/wpa_supplicant.conf: control socket for wheel, update_config=1
+* /etc/sysctl.conf: suspend on lid close, if the machine supports S3
+* autofs: USB media under /media
+
+Configuration
+-------------
+
+Change these in Settings, or from a shell with mojavectl config set.
+
+* Style: appearance.style = modern, classic, soft or console
+* Wallpaper: wallpaper.source = fuji-dawn-lake, harbour-neon-skyline,
+  redwood-forest-light or cliff-village-sea
+* Transparency: appearance.background_opacity = 30 to 100
+* Renderer: appearance.renderer = auto, gl, vulkan or cairo
+* Terminal: ~/.config/alacritty/alacritty.toml overrides Mojave's settings
+* Keyboard shortcuts: super + slash lists them; edit in Settings, then
+  super + Escape applies the changes
+
+Example: mojavectl config set appearance.style soft
 
 Components
 ----------
 
-    mojaved          daemon: IPC, phases, notifications, configuration
-    mojavectl        command-line interface ('mojavectl doctor' checks the setup)
-    mojave-shell     statusbar and desktop preview
-    mojave-launcher  application launcher
-    mojave-settings  configuration
-    mojave-control   quick settings
-    mojave-notify    notifications
-    mojave-files     file manager
-    mojave-monitor   system monitor
-    mojave-lock      lock screen
-    mojave-greet     login screen, run by mojave-login
-    mojave-login     login daemon (rc.d service mojave_login)
-    mojave-supervise restarts session components that crash
+* mojaved: daemon for IPC, phases, notifications and configuration
+* mojavectl: command-line interface
+* mojave-shell: status bar
+* mojave-launcher: application launcher
+* mojave-settings: settings
+* mojave-control: quick settings
+* mojave-notify: notifications
+* mojave-files: file manager
+* mojave-monitor: system monitor
+* mojave-lock: lock screen
+* mojave-greet: login screen
+* mojave-login: login daemon (rc.d service mojave_login)
+* mojave-supervise: restarts components that crash
 
-See 'mojave-shell --help' and 'mojavectl --help' for usage.
+Documentation
+-------------
 
-License
--------
-
-BSD 2-Clause; see LICENSE.
+* New machine checklist: dist/freebsd/TESTING.md
+* Usage: mojavectl --help, mojave-shell --help
+* Session log: ~/.local/state/mojave/session.log
+* Third-party code: THIRD_PARTY_NOTICES
+* License: BSD 2-Clause, see LICENSE
