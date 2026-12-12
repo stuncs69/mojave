@@ -12,7 +12,7 @@ use crate::style::UiStyle;
 use crate::system::Resolution;
 use crate::wallpaper::{SceneId, WallpaperConfig, WallpaperSource};
 
-pub const CONFIG_VERSION: u32 = 5;
+pub const CONFIG_VERSION: u32 = 6;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -646,6 +646,9 @@ impl Config {
         if self.version < 5 && self.launcher.terminal.trim() == "xterm" {
             self.launcher.terminal = Launcher::default().terminal;
         }
+        if self.version < 6 {
+            self.add_default_bindings(|a| matches!(a, Action::Logout | Action::Exec(_)));
+        }
         self.version = self.version.max(CONFIG_VERSION);
     }
 
@@ -863,7 +866,13 @@ mod tests {
         let v2 = "version = 2\n\n[[keybindings]]\nchord = \"super + q\"\naction = { do = \"close\" }\n";
         let c = Config::from_toml(v2).unwrap();
         assert_eq!(c.version, CONFIG_VERSION);
-        let actions: Vec<&Action> = c.keybindings.0.iter().map(|kb| &kb.action).collect();
+        let actions: Vec<&Action> = c
+            .keybindings
+            .0
+            .iter()
+            .map(|kb| &kb.action)
+            .filter(|a| !matches!(a, Action::Logout | Action::Exec(_)))
+            .collect();
         assert_eq!(actions, [&Action::Close, &Action::SwitchWindow]);
 
         let taken = "version = 2\n\n[[keybindings]]\nchord = \"super+w\"\naction = { do = \"exec\", arg = \"rofi\" }\n";
@@ -873,6 +882,54 @@ mod tests {
         let switched =
             Config::from_toml("[[keybindings]]\nchord = \"alt + Tab\"\naction = { do = \"switch_window\" }\n");
         assert_eq!(switched.unwrap().keybindings.0.iter().filter(|kb| kb.action == Action::SwitchWindow).count(), 1);
+    }
+
+    #[test]
+    fn version_5_keeps_its_bindings_and_gains_window_bindings_on_free_chords() {
+        let bind = |chord: &str, action: &str| {
+            format!("[[keybindings]]\nchord = \"{chord}\"\naction = {{ do = \"{action}\" }}\n\n")
+        };
+        let mut v5 = String::from("version = 5\n\n");
+        for (chord, action) in [
+            ("super + space", "launcher"),
+            ("super + c", "control_center"),
+            ("super+f", "toggle_monocle"),
+            ("super + Tab", "switch_window"),
+            ("super + Escape", "lock"),
+            ("super + p", "files"),
+        ] {
+            v5.push_str(&bind(chord, action));
+        }
+        v5.push_str("[[keybindings]]\nchord = \"super + x\"\naction = { do = \"exec\", arg = \"xkill\" }\n");
+        let c = Config::from_toml(&v5).unwrap();
+        assert_eq!(c.version, CONFIG_VERSION);
+        let chords = |action: &Action| -> Vec<&str> {
+            c.keybindings.0.iter().filter(|kb| kb.action == *action).map(|kb| kb.chord.as_str()).collect()
+        };
+        assert_eq!(chords(&Action::Launcher), ["super + space"]);
+        assert_eq!(chords(&Action::ControlCenter), ["super + c"]);
+        assert_eq!(chords(&Action::ToggleMonocle), ["super+f"]);
+        assert_eq!(chords(&Action::SwitchWindow), ["super + Tab"]);
+        assert_eq!(chords(&Action::Lock), ["super + Escape"]);
+        assert_eq!(chords(&Action::Files), ["super + p"]);
+        assert_eq!(chords(&Action::Exec("xkill".into())), ["super + x"]);
+        let exec = |cmd: &str| chords(&Action::Exec(cmd.into()));
+        assert_eq!(exec("bspc node -t ~floating"), ["super + shift + space"]);
+        assert_eq!(exec("bspc node -t floating"), ["super + s"]);
+        assert_eq!(exec("bspc node -t tiled"), ["super + t"]);
+        assert!(exec("bspc node -t fullscreen").is_empty());
+        assert_eq!(exec("bspc node -z right 20 0"), ["super + alt + l"]);
+        assert_eq!(exec("bspc node -z left 20 0"), ["super + alt + shift + l"]);
+        assert_eq!(exec("bspc node -v 0 -20"), ["super + Up"]);
+        assert!(exec("bspc node -f @parent").is_empty());
+        assert!(exec("mojavectl generate sxhkd --write && pkill -USR1 -x sxhkd").is_empty());
+        let all = &c.keybindings.0;
+        for (i, a) in all.iter().enumerate() {
+            assert!(!all[i + 1..].iter().any(|b| same_chord(&a.chord, &b.chord)), "`{}` is bound twice", a.chord);
+        }
+
+        let current = Config::from_toml(&c.to_toml()).unwrap();
+        assert_eq!(current, c);
     }
 
     #[test]
