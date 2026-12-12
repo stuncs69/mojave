@@ -85,7 +85,7 @@ const PROCESSES: &[Proc] = &[
         memory: 520 * MIB,
         command: "/usr/local/lib/firefox/firefox -contentproc",
     },
-    Proc { pid: 1622, name: "xterm", user: "tim", base_cpu: 0.1, memory: 12 * MIB, command: "xterm" },
+    Proc { pid: 1622, name: "alacritty", user: "tim", base_cpu: 0.3, memory: 48 * MIB, command: "alacritty" },
     Proc { pid: 1630, name: "nvim", user: "tim", base_cpu: 0.6, memory: 44 * MIB, command: "nvim src/main.rs" },
     Proc { pid: 1702, name: "rust-analyzer", user: "tim", base_cpu: 6.0, memory: 780 * MIB, command: "rust-analyzer" },
     Proc {
@@ -644,7 +644,7 @@ impl WindowManager for Mock {
 }
 
 const MOCK_WINDOWS: [(u64, u32, &str, &str); 5] = [
-    (0x0140_0003, 0, "mojave — ~/src/mojave", "XTerm"),
+    (0x0140_0003, 0, "mojave — ~/src/mojave", "Alacritty"),
     (0x0160_0021, 0, "Mojave Adaptive — Mozilla Firefox", "firefox"),
     (0x0180_0004, 1, "Files — Documents", "mojave-files"),
     (0x01a0_0012, 1, "notes.md — Visual Studio Code", "Code"),
@@ -655,7 +655,7 @@ impl Apps for Mock {
     fn applications(&self) -> Vec<AppEntry> {
         [
             ("firefox", "Firefox", "Web Browser", "firefox %u", &["browser", "web"][..]),
-            ("xterm", "XTerm", "Terminal", "xterm", &["shell", "console"][..]),
+            ("Alacritty", "Alacritty", "Terminal", "alacritty", &["shell", "console"][..]),
             ("gimp", "GIMP", "Image Editor", "gimp-2.10 %U", &["photo", "paint"][..]),
             ("mpv", "mpv", "Media Player", "mpv --player-operation-mode=pseudo-gui -- %U", &["video", "audio"][..]),
         ]
@@ -770,7 +770,7 @@ impl DefaultApps for MockDefaultApps {
             app("pcmanfm", "PCManFM", &["System", "FileManager"], &[&["inode/directory"]]),
             app("thunderbird", "Thunderbird", &["Network", "Email"], &[&["x-scheme-handler/mailto", "message/rfc822"]]),
             app("vlc", "VLC media player", &["AudioVideo"], &[VIDEO, AUDIO]),
-            app("xterm", "XTerm", &["System", "TerminalEmulator"], &[]),
+            app("Alacritty", "Alacritty", &["System", "TerminalEmulator"], &[]),
             app("org.pwmt.zathura", "Zathura", &["Office", "Viewer"], &[&["application/pdf"]]),
         ]
     }

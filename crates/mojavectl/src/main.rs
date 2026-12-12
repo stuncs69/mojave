@@ -226,8 +226,8 @@ enum Target {
     Sxhkd,
     Picom,
     Xresources,
-    #[value(help = "xterm colours and font (app-defaults/XTerm; your own X resources win)")]
-    Xterm,
+    #[value(help = "alacritty colours, font and opacity (alacritty/; your own alacritty.toml wins)")]
+    Alacritty,
 }
 
 type Res<T = ()> = Result<T, String>;
@@ -676,25 +676,35 @@ fn generate(ctl: &Ctl, target: Target, write: bool) -> Res {
     let mut client = ctl.try_connect()?;
     let config = ctl.config(client.as_mut())?;
     let mut tokens = || ctl.current_look(client.as_mut(), &config).map(|l| l.tokens());
-    let (name, text) = match target {
-        Target::Bspwm => ("bspwmrc", export::bspwmrc(&config, &tokens()?)),
-        Target::Sxhkd => ("sxhkdrc", export::sxhkdrc(&config)),
-        Target::Picom => ("picom.conf", export::picom_conf(&config)),
-        Target::Xresources => ("Xresources", export::xresources(&tokens()?)),
-        Target::Xterm => ("app-defaults/XTerm", export::xterm_defaults(&config, &tokens()?)),
+    let path = |name: &str| paths::config_dir().join(name);
+    let files = match target {
+        Target::Bspwm => vec![(path("bspwmrc"), export::bspwmrc(&config, &tokens()?))],
+        Target::Sxhkd => vec![(path("sxhkdrc"), export::sxhkdrc(&config))],
+        Target::Picom => vec![(path("picom.conf"), export::picom_conf(&config))],
+        Target::Xresources => vec![(path("Xresources"), export::xresources(&tokens()?))],
+        Target::Alacritty => vec![
+            (paths::alacritty_theme(), export::alacritty_theme(&config, &tokens()?)),
+            (
+                paths::alacritty_config(),
+                export::alacritty_config(&paths::alacritty_theme(), &paths::alacritty_user_configs()),
+            ),
+        ],
     };
     if !write {
-        print!("{text}");
+        for (_, text) in &files {
+            print!("{text}");
+        }
         return Ok(());
     }
-    let path = paths::config_dir().join(name);
-    let io_err = |e: io::Error| format!("{}: {e}", path.display());
-    std::fs::create_dir_all(path.parent().expect("inside the config dir")).map_err(io_err)?;
-    std::fs::write(&path, text).map_err(io_err)?;
-    if matches!(target, Target::Bspwm) {
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(io_err)?;
+    for (path, text) in files {
+        let io_err = |e: io::Error| format!("{}: {e}", path.display());
+        std::fs::create_dir_all(path.parent().expect("inside the config dir")).map_err(io_err)?;
+        std::fs::write(&path, text).map_err(io_err)?;
+        if matches!(target, Target::Bspwm) {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).map_err(io_err)?;
+        }
+        println!("wrote {}", path.display());
     }
-    println!("wrote {}", path.display());
     Ok(())
 }
 

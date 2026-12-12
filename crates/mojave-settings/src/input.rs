@@ -54,7 +54,13 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
             ),
             row(
                 "Pointer speed",
-                &form::scale(ctx, (-1.0, 1.0, 0.05), |c| c.input.pointer_speed, |c, v| c.input.pointer_speed = v),
+                &form::scale(
+                    ctx,
+                    (-1.0, 1.0, 0.05),
+                    |v| format!("{v:.2}"),
+                    |c| c.input.pointer_speed,
+                    |c, v| c.input.pointer_speed = v,
+                ),
                 "From slowest (−1) to fastest (1); 0 is the driver default.",
             ),
         ],

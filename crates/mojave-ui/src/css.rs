@@ -223,6 +223,33 @@ const LAYERS: &[(UiStyle, &str)] = &[
 
 pub const SHARED: Sheet = Sheet { name: "mojave-ui", base: BASE, layers: LAYERS };
 
+pub fn translucency(alpha: f32, composited: bool) -> String {
+    if alpha >= 1.0 {
+        return String::new();
+    }
+    let a = format!("{alpha:.2}");
+    let scopes: &[&str] = if composited { &["window.mojave.mj-app", ".mj-window"] } else { &[".mj-window"] };
+    let within = |parts: &[&str]| {
+        let mut v = Vec::new();
+        for scope in scopes {
+            v.extend(parts.iter().map(|p| format!("{scope} {p}")));
+        }
+        v.join(",\n")
+    };
+    let mut s = String::new();
+    if composited {
+        let _ = writeln!(
+            s,
+            "window.mojave.mj-app,\nwindow.mojave.mj-app.background {{ background-color: alpha(@mj_bg, {a}); }}"
+        );
+    }
+    let _ = writeln!(s, ".mj-window {{ background-color: alpha(@mj_surface, {a}); }}");
+    let _ = writeln!(s, "{} {{ background-color: alpha(@mj_sidebar, {a}); }}", within(&[".mj-sidebar"]));
+    let _ =
+        writeln!(s, "{} {{ background-color: alpha(@mj_surface, {a}); }}", within(&[".mj-toolbar", ".mj-statusline"]));
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,5 +313,20 @@ mod tests {
             let v = variables(&style.metrics(), true);
             assert!(v.windows(2).all(|w| w[0].0 < w[1].0), "{style:?}");
         }
+    }
+
+    #[test]
+    fn translucency_reaches_real_windows_only_with_a_compositor() {
+        assert_eq!(translucency(1.0, true), "");
+        let on = translucency(0.9, true);
+        assert!(on.contains("window.mojave.mj-app.background { background-color: alpha(@mj_bg, 0.90); }"));
+        assert!(on.contains(
+            "window.mojave.mj-app .mj-sidebar,\n.mj-window .mj-sidebar { background-color: alpha(@mj_sidebar, 0.90); }"
+        ));
+        let off = translucency(0.9, false);
+        assert!(!off.contains("mj-app"));
+        assert!(off.contains(
+            ".mj-window .mj-toolbar,\n.mj-window .mj-statusline { background-color: alpha(@mj_surface, 0.90); }"
+        ));
     }
 }

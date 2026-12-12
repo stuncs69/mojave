@@ -2,21 +2,10 @@
 MOJAVE_SESSION_ID="$(date +%s).$$"
 export MOJAVE_SESSION_ID
 
-mojave_defaults="${XDG_CONFIG_HOME:-$HOME/.config}/mojave/app-defaults/%N"
-if [ -n "${XUSERFILESEARCHPATH:-}" ]; then
-    XUSERFILESEARCHPATH="$XUSERFILESEARCHPATH:$mojave_defaults"
-elif [ -n "${XAPPLRESDIR:-}" ]; then
-    d=$XAPPLRESDIR
-    XUSERFILESEARCHPATH="$d/%L/%N%C:$d/%l/%N%C:$d/%N%C:$HOME/%N%C:$d/%L/%N:$d/%l/%N:$d/%N:$HOME/%N:$mojave_defaults"
-else
-    XUSERFILESEARCHPATH="$HOME/%L/%N%C:$HOME/%l/%N%C:$HOME/%N%C:$HOME/%L/%N:$HOME/%l/%N:$HOME/%N:$mojave_defaults"
-fi
-export XUSERFILESEARCHPATH
-
 mojavectl generate bspwm --write
 mojavectl generate sxhkd --write
 mojavectl generate picom --write
-mojavectl generate xterm --write
+mojavectl generate alacritty --write
 if command -v dbus-launch >/dev/null 2>&1; then
     exec dbus-launch --exit-with-session bspwm -c "$HOME/.config/mojave/bspwmrc"
 fi

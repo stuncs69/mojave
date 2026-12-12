@@ -37,6 +37,34 @@ pub fn config_file() -> PathBuf {
     env::var_os("MOJAVE_CONFIG").map(PathBuf::from).unwrap_or_else(|| config_dir().join("config.toml"))
 }
 
+pub fn alacritty_config() -> PathBuf {
+    config_dir().join("alacritty").join("alacritty.toml")
+}
+
+pub fn alacritty_theme() -> PathBuf {
+    config_dir().join("alacritty").join("phase.toml")
+}
+
+pub fn alacritty_user_configs() -> Vec<PathBuf> {
+    let home = home();
+    let xdg = env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".config"));
+    let mut found = Vec::with_capacity(4);
+    for p in [
+        xdg.join("alacritty").join("alacritty.toml"),
+        xdg.join("alacritty.toml"),
+        home.join(".config").join("alacritty").join("alacritty.toml"),
+        home.join(".alacritty.toml"),
+    ] {
+        if !found.contains(&p) {
+            found.push(p);
+        }
+    }
+    found
+}
+
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute()) {
         return dir.join("mojave");

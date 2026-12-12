@@ -24,6 +24,8 @@ struct Inner {
     shared: gtk::CssProvider,
     fonts: gtk::CssProvider,
     compositing: gtk::CssProvider,
+    translucency: gtk::CssProvider,
+    background_alpha: Cell<f32>,
     current: RefCell<Appearance>,
     last_css: RefCell<String>,
     anim: RefCell<Option<glib::SourceId>>,
@@ -44,18 +46,22 @@ impl ThemeController {
         let shared = gtk::CssProvider::new();
         let fonts = gtk::CssProvider::new();
         let compositing = gtk::CssProvider::new();
+        let translucency = gtk::CssProvider::new();
         let prio = gtk::STYLE_PROVIDER_PRIORITY_APPLICATION;
 
         gtk::style_context_add_provider_for_display(display, &palette, prio);
         gtk::style_context_add_provider_for_display(display, &shared, prio);
         gtk::style_context_add_provider_for_display(display, &fonts, STYLE_LAYER_PRIORITY + 1);
         gtk::style_context_add_provider_for_display(display, &compositing, STYLE_LAYER_PRIORITY + 1);
+        gtk::style_context_add_provider_for_display(display, &translucency, STYLE_LAYER_PRIORITY + 1);
         let this = ThemeController(Rc::new(Inner {
             display: display.clone(),
             palette,
             shared,
             fonts,
             compositing,
+            translucency,
+            background_alpha: Cell::new(1.0),
             current: RefCell::new(initial),
             last_css: RefCell::new(String::new()),
             anim: RefCell::new(None),
@@ -73,7 +79,9 @@ impl ThemeController {
         let weak = Rc::downgrade(&this.0);
         display.connect_notify_local(Some("composited"), move |_, _| {
             if let Some(inner) = weak.upgrade() {
-                ThemeController(inner).load_compositing();
+                let this = ThemeController(inner);
+                this.load_compositing();
+                this.load_translucency();
             }
         });
         this.apply(initial);
@@ -205,6 +213,17 @@ impl ThemeController {
     pub fn set_fonts(&self, ui: &str, mono: &str, size_pt: f32) {
         *self.0.font_args.borrow_mut() = (ui.into(), mono.into(), size_pt);
         self.load_fonts();
+    }
+
+    pub fn set_background_alpha(&self, alpha: f32) {
+        if self.0.background_alpha.replace(alpha) != alpha {
+            self.load_translucency();
+        }
+    }
+
+    fn load_translucency(&self) {
+        let css = css::translucency(self.0.background_alpha.get(), self.0.display.is_composited());
+        self.0.translucency.load_from_string(&css);
     }
 
     fn load_fonts(&self) {

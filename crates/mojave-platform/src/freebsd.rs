@@ -3,7 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use mojave_core::config::{PowerProfile, ScreenshotMode};
+use mojave_core::config::{self, Config, PowerProfile, ScreenshotMode};
+use mojave_core::paths;
 use mojave_core::system::{
     AppEntry, AudioOutput, AudioState, BatteryInfo, Link, LinkKind, NetworkState, WifiNetwork, WifiSecurity,
 };
@@ -449,9 +450,11 @@ impl Apps for BsdApps {
 
     fn launch(&self, app: &AppEntry) -> Result<()> {
         if app.terminal {
-            let terminal = std::env::var("TERMINAL").ok().filter(|t| !t.trim().is_empty());
-            let terminal = terminal.as_deref().unwrap_or("xterm");
-            cmd::spawn_shell_detached(&format!("{terminal} -e {}", app.exec))
+            let terminal = std::env::var("TERMINAL")
+                .ok()
+                .filter(|t| !t.trim().is_empty())
+                .unwrap_or_else(|| Config::load(&paths::config_file()).unwrap_or_default().launcher.terminal);
+            cmd::spawn_shell_detached(&format!("{} -e {}", config::terminal_command(&terminal), app.exec))
         } else {
             cmd::spawn_shell_detached(&app.exec)
         }

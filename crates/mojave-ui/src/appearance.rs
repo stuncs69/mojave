@@ -52,5 +52,6 @@ pub fn drive(ctx: &Ctx) {
         }
         c.theme.set_style(a.style);
         c.theme.set_fonts(&a.ui_font, &a.mono_font, a.font_size);
+        c.theme.set_background_alpha(a.background_alpha());
     });
 }

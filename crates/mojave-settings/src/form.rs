@@ -70,6 +70,7 @@ pub fn spin(
 pub fn scale(
     ctx: &Ctx,
     (min, max, step): (f64, f64, f64),
+    show: fn(f64) -> String,
     get: impl Fn(&Config) -> f64 + 'static,
     set: impl Fn(&mut Config, f64) + 'static,
 ) -> gtk::Box {
@@ -81,9 +82,9 @@ pub fn scale(
     value.set_width_chars(4);
     value.set_xalign(1.0);
     let v = value.clone();
-    s.connect_value_changed(move |s| v.set_text(&format!("{:.2}", s.value())));
+    s.connect_value_changed(move |s| v.set_text(&show(s.value())));
     s.set_value(get(&ctx.config.get()));
-    value.set_text(&format!("{:.2}", s.value()));
+    value.set_text(&show(s.value()));
     let guard = Rc::new(Cell::new(false));
     let (c, g) = (ctx.clone(), guard.clone());
     s.connect_value_changed(move |s| {

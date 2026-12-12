@@ -5,7 +5,7 @@ use std::time::Duration;
 use gtk::cairo::ImageSurface;
 use gtk::prelude::*;
 use mojave_core::UiStyle;
-use mojave_core::config::Config;
+use mojave_core::config::{Config, MIN_BACKGROUND_OPACITY};
 use mojave_core::phase::{AppearanceMode, DaySchedule, Phase, solar_times};
 use mojave_core::time::LocalTime;
 use mojave_theme::color::Rgb;
@@ -274,6 +274,21 @@ pub fn page(ctx: &Ctx) -> gtk::Widget {
                 "Points. Missing fonts fall back to the system sans and mono.",
             ),
         ],
+    );
+    group(
+        &col,
+        "Transparency",
+        &[row(
+            "App backgrounds",
+            &form::scale(
+                ctx,
+                (f64::from(MIN_BACKGROUND_OPACITY), 100.0, 1.0),
+                |v| format!("{v:.0}%"),
+                |c| f64::from(c.appearance.background_opacity),
+                |c, v| c.appearance.background_opacity = v.round() as u32,
+            ),
+            "Terminal, Files, Monitor and Settings. Text stays solid; needs the compositor.",
+        )],
     );
     group(
         &col,

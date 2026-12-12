@@ -28,7 +28,7 @@ impl AppKind {
             AppKind::Files => "mojave-files",
             AppKind::Monitor => "mojave-monitor",
             AppKind::Settings => "mojave-settings",
-            AppKind::Console => "XTerm",
+            AppKind::Console => "Alacritty",
         }
     }
 }

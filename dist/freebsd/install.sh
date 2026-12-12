@@ -11,7 +11,7 @@ usage() {
 
 PACKAGES="doas dbus gtk4 bspwm sxhkd picom
     xorg-minimal xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
-    xdg-utils shared-mime-info xterm maim xclip libXext slock
+    xdg-utils shared-mime-info alacritty maim xclip libXext slock
     fusefs-exfat fusefs-ntfs
     plex-ttf iosevka dejavu adwaita-icon-theme hicolor-icon-theme"
 

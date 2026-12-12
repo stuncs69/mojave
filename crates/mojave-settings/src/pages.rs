@@ -32,6 +32,7 @@ pub fn tiling(ctx: &Ctx) -> gtk::Widget {
                 &form::scale(
                     ctx,
                     (0.3, 0.7, 0.01),
+                    |v| format!("{v:.2}"),
                     |c| f64::from(c.tiling.split_ratio),
                     |c, v| c.tiling.split_ratio = ((v * 100.0).round() / 100.0) as f32,
                 ),

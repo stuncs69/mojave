@@ -12,7 +12,8 @@ tooltip.background { background-color: @mj_surface; }
 .mj-panel { background-color: @mj_surface; }
 .mj-toolbar { border-bottom-color: @mj_border_strong; }
 .mj-header { background-color: @mj_active; }
-.mj-sidebar { background-color: @mj_surface; border-right-color: @mj_border_strong; }
+@define-color mj_sidebar @mj_surface;
+.mj-sidebar { background-color: @mj_sidebar; border-right-color: @mj_border_strong; }
 .mj-statusline { border-top-color: @mj_border_strong; }
 
 window.mojave button { background-color: transparent; }

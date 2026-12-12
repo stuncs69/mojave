@@ -131,15 +131,23 @@ struct Legacy {
 
 struct Desktop {
     rendered: Option<(AppearanceInfo, Instant)>,
+    look: Option<Appearance>,
     screen: Option<Screen>,
-    xterm: Option<String>,
+    terminal: Option<String>,
     wallpaper: Option<engine::Handle>,
     legacy: Option<Legacy>,
 }
 
 impl Desktop {
     fn new(platform: &Platform) -> Desktop {
-        Desktop { rendered: None, screen: None, xterm: None, wallpaper: engine::spawn(platform.clone()), legacy: None }
+        Desktop {
+            rendered: None,
+            look: None,
+            screen: None,
+            terminal: None,
+            wallpaper: engine::spawn(platform.clone()),
+            legacy: None,
+        }
     }
 
     fn due(&self, info: &AppearanceInfo, now: Instant) -> bool {
@@ -200,30 +208,38 @@ impl Desktop {
             engine.send(Plan { wallpaper: config.wallpaper.clone(), info: info.clone(), screen: screen.clone() });
         }
         let now = Instant::now();
-        if !self.due(info, now) {
+        let due = self.due(info, now);
+        if due {
+            self.rendered = Some((info.clone(), now));
+            self.look = Some(Appearance::resolve(info.state, info.sun));
+        }
+        let Some(look) = self.look else { return };
+        let terminal =
+            Some(export::alacritty_theme(&config, &look.tokens())).filter(|text| self.terminal.as_ref() != Some(text));
+        if let Some(text) = &terminal {
+            self.terminal = Some(text.clone());
+        }
+        if !due && terminal.is_none() {
             return;
         }
-        self.rendered = Some((info.clone(), now));
-        let look = Appearance::resolve(info.state, info.sun);
-        let xterm =
-            Some(export::xterm_defaults(&config, &look.tokens())).filter(|text| self.xterm.as_ref() != Some(text));
-        if let Some(text) = &xterm {
-            self.xterm = Some(text.clone());
-        }
         let platform = platform.clone();
-        let _ = tokio::task::spawn_blocking(move || push(&platform, look, xterm)).await;
+        let _ = tokio::task::spawn_blocking(move || push(&platform, due.then_some(look), terminal)).await;
     }
 }
 
-fn push(platform: &Platform, look: Appearance, xterm: Option<String>) {
-    let tokens = look.tokens();
-    if let Err(e) = platform.wm.set_border_colors(&tokens.border.to_hex(), &tokens.accent.to_hex()) {
-        eprintln!("mojaved: border colours: {e}");
+fn push(platform: &Platform, borders: Option<Appearance>, terminal: Option<String>) {
+    if let Some(look) = borders {
+        let tokens = look.tokens();
+        if let Err(e) = platform.wm.set_border_colors(&tokens.border.to_hex(), &tokens.accent.to_hex()) {
+            eprintln!("mojaved: border colours: {e}");
+        }
     }
-    if let Some(text) = xterm {
-        let path = paths::config_dir().join("app-defaults").join("XTerm");
-        if let Err(e) = write_if_changed(&path, &text) {
-            eprintln!("mojaved: terminal colours {}: {e}", path.display());
+    if let Some(theme) = terminal {
+        let config = export::alacritty_config(&paths::alacritty_theme(), &paths::alacritty_user_configs());
+        for (path, text) in [(paths::alacritty_theme(), theme), (paths::alacritty_config(), config)] {
+            if let Err(e) = write_if_changed(&path, &text) {
+                eprintln!("mojaved: terminal theme {}: {e}", path.display());
+            }
         }
     }
 }
@@ -308,16 +324,16 @@ mod tests {
     }
 
     #[test]
-    fn terminal_defaults_are_written_only_when_they_change() {
-        let dir = std::env::temp_dir().join(format!("mojaved-xterm-{}", std::process::id()));
-        let path = dir.join("app-defaults").join("XTerm");
-        write_if_changed(&path, "XTerm*foreground: #ffffff\n").unwrap();
+    fn terminal_theme_is_written_only_when_it_changes() {
+        let dir = std::env::temp_dir().join(format!("mojaved-terminal-{}", std::process::id()));
+        let path = dir.join("alacritty").join("phase.toml");
+        write_if_changed(&path, "[colors.primary]\nforeground = \"#ffffff\"\n").unwrap();
         let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
         std::thread::sleep(Duration::from_millis(20));
-        write_if_changed(&path, "XTerm*foreground: #ffffff\n").unwrap();
+        write_if_changed(&path, "[colors.primary]\nforeground = \"#ffffff\"\n").unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified);
-        write_if_changed(&path, "XTerm*foreground: #000000\n").unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "XTerm*foreground: #000000\n");
+        write_if_changed(&path, "[colors.primary]\nforeground = \"#000000\"\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[colors.primary]\nforeground = \"#000000\"\n");
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }

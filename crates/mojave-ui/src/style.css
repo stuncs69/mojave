@@ -1,5 +1,6 @@
 @define-color mj_bevel_hi shade(@mj_surface, 1.6);
 @define-color mj_bevel_lo shade(@mj_surface, 0.7);
+@define-color mj_sidebar @mj_sunken;
 
 window.mojave,
 window.mojave.background {
@@ -72,7 +73,7 @@ tooltip.background {
   padding: 0 $sp_lg;
 }
 .mj-sidebar {
-  background-color: @mj_sunken;
+  background-color: @mj_sidebar;
   border-right: $bd_divider solid @mj_border;
 }
 .mj-statusline {

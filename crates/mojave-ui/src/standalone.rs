@@ -75,6 +75,7 @@ pub fn context(platform: Platform, preview: bool) -> Ctx {
         let a = &config.get().appearance;
         theme.set_style(a.style);
         theme.set_fonts(&a.ui_font, &a.mono_font, a.font_size);
+        theme.set_background_alpha(a.background_alpha());
     }
     let ctx = Ctx::new(platform, theme, config, clock, preview);
     appearance::drive(&ctx);

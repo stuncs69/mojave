@@ -751,7 +751,7 @@ fn terminal(config: &Config, out: &mut Vec<Check>) {
         None => bad(
             Level::Warn,
             format!("terminal `{program}` not found on PATH"),
-            "pkg install xterm, or set launcher.terminal in Settings",
+            "pkg install alacritty, or set launcher.terminal in Settings",
         ),
     });
 }

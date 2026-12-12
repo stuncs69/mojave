@@ -6,12 +6,13 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::paths;
 use crate::phase::AppearanceMode;
 use crate::style::UiStyle;
 use crate::system::Resolution;
 use crate::wallpaper::{SceneId, WallpaperConfig, WallpaperSource};
 
-pub const CONFIG_VERSION: u32 = 4;
+pub const CONFIG_VERSION: u32 = 5;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -50,6 +51,8 @@ impl Default for Config {
 
 pub const DEFAULT_UI_FONT: &str = "IBM Plex Sans";
 
+pub const MIN_BACKGROUND_OPACITY: u32 = 30;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
@@ -63,6 +66,7 @@ pub struct Appearance {
     pub font_size: f32,
     pub animations: bool,
     pub renderer: Renderer,
+    pub background_opacity: u32,
 }
 
 impl Default for Appearance {
@@ -78,6 +82,7 @@ impl Default for Appearance {
             font_size: 10.0,
             animations: true,
             renderer: Renderer::Auto,
+            background_opacity: 94,
         }
     }
 }
@@ -85,6 +90,10 @@ impl Default for Appearance {
 impl Appearance {
     pub fn location(&self) -> Option<(f64, f64)> {
         Some((self.latitude?, self.longitude?))
+    }
+
+    pub fn background_alpha(&self) -> f32 {
+        self.background_opacity.clamp(MIN_BACKGROUND_OPACITY, 100) as f32 / 100.0
     }
 }
 
@@ -204,7 +213,29 @@ pub struct Launcher {
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { terminal: "xterm".into(), max_results: 8 }
+        Self { terminal: "alacritty".into(), max_results: 8 }
+    }
+}
+
+impl Launcher {
+    pub fn terminal_command(&self) -> String {
+        terminal_command(&self.terminal)
+    }
+}
+
+pub fn terminal_command(terminal: &str) -> String {
+    let terminal = terminal.trim();
+    let (program, rest) = terminal.split_once(char::is_whitespace).unwrap_or((terminal, ""));
+    let own_config = rest.split_whitespace().any(|w| w == "--config-file" || w.starts_with("--config-file="));
+    if !(program == "alacritty" || program.ends_with("/alacritty")) || own_config {
+        return terminal.to_string();
+    }
+    let path = paths::alacritty_config();
+    let quoted = format!("'{}'", path.to_string_lossy().replace('\'', r"'\''"));
+    if rest.is_empty() {
+        format!("{program} --config-file {quoted}")
+    } else {
+        format!("{program} --config-file {quoted} {rest}")
     }
 }
 
@@ -612,6 +643,9 @@ impl Config {
         if self.version < 3 {
             self.add_default_bindings(|a| *a == Action::SwitchWindow);
         }
+        if self.version < 5 && self.launcher.terminal.trim() == "xterm" {
+            self.launcher.terminal = Launcher::default().terminal;
+        }
         self.version = self.version.max(CONFIG_VERSION);
     }
 
@@ -795,6 +829,25 @@ mod tests {
         let mut saved = c.clone();
         saved.keybindings.0.retain(|kb| kb.action != Action::ToggleMute);
         assert_eq!(Config::from_toml(&saved.to_toml()).unwrap(), saved);
+    }
+
+    #[test]
+    fn xterm_moves_to_alacritty_once() {
+        let old = Config::from_toml("version = 4\n[launcher]\nterminal = \"xterm\"\n").unwrap();
+        assert_eq!(old.launcher.terminal, "alacritty");
+        let custom = Config::from_toml("version = 4\n[launcher]\nterminal = \"xterm -fa Mono\"\n").unwrap();
+        assert_eq!(custom.launcher.terminal, "xterm -fa Mono");
+        let chosen = Config::from_toml("version = 5\n[launcher]\nterminal = \"xterm\"\n").unwrap();
+        assert_eq!(chosen.launcher.terminal, "xterm");
+    }
+
+    #[test]
+    fn alacritty_gets_mojaves_config_before_its_own_arguments() {
+        let cfg = paths::alacritty_config().to_string_lossy().into_owned();
+        assert_eq!(terminal_command("alacritty"), format!("alacritty --config-file '{cfg}'"));
+        assert_eq!(terminal_command(" alacritty -e tmux "), format!("alacritty --config-file '{cfg}' -e tmux"));
+        assert_eq!(terminal_command("alacritty --config-file=/x.toml"), "alacritty --config-file=/x.toml");
+        assert_eq!(terminal_command("xterm -e tmux"), "xterm -e tmux");
     }
 
     #[test]

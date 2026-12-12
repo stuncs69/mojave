@@ -30,6 +30,9 @@ pub fn assign(window: &impl IsA<gtk::Window>, role: WindowRole, ctx: &Ctx) {
     if matches!(role, WindowRole::Overlay | WindowRole::Panel) {
         window.set_decorated(false);
     }
+    if role == WindowRole::App {
+        window.add_css_class("mj-app");
+    }
     let ctx = ctx.clone();
     window.connect_realize(move |w| {
         x11::set_role(w, role);

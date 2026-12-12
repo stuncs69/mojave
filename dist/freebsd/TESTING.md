@@ -72,7 +72,7 @@ Laptop only, except 3.4.
 
 ## 5. Autostart and tray
 
-1. Settings > Startup apps: add an app (e.g. `xterm`). Log out and back in.
+1. Settings > Startup apps: add an app (e.g. `alacritty`). Log out and back in.
    Expect: it starts once. `bspc wm -r` must not start a second copy.
 2. Start an app with a StatusNotifier tray icon (e.g. KeePassXC). Expect: the
    icon appears in the bar, left click activates, right
@@ -195,7 +195,7 @@ doesn't need them).
    strut whose third value is the bar height (in device pixels).
 3. `bspc query -T -m | grep -o '"padding":{[^}]*}'` and
    `bspc config ignore_ewmh_struts`. Expect: `top` equals the bar height, and
-   `true`. Open three xterms: the first tile starts right under the bar, with
+   `true`. Open three terminals: the first tile starts right under the bar, with
    no double gap. Change Settings › Bar height: the padding follows within a
    second.
 4. The bar spans the whole primary monitor, also at sizes like 2358x1280:
@@ -207,13 +207,13 @@ doesn't need them).
    popover). Expect: a floating panel under the right end of the bar, above
    tiled windows; typing in its fields works.
 7. `mojavectl notify test hello`. Expect: the popup appears under the bar's
-   right end, the focused window keeps the keyboard (keep typing in an xterm).
+   right end, the focused window keeps the keyboard (keep typing in a terminal).
    `mojave-notify` from a terminal: an unmanaged window under the bar that
    doesn't take focus.
 8. `super + shift + comma` (Settings), `super + e` (Files),
    `super + shift + Escape` (Monitor).
    Expect: ordinary tiled windows with borders, listed in the bar.
-9. Lock (`super + x`) with an xterm focused. Expect: the lock screen
+9. Lock (`super + x`) with a terminal focused. Expect: the lock screen
    covers every monitor, including the bar; keys typed go to the password
    field; nothing reaches the windows below.
 10. Log out. The greeter covers every monitor at its own position, with no
@@ -273,13 +273,19 @@ doesn't need them).
 
 ## 19. Terminal
 
-1. On a fresh account, `super + Return`. Expect: xterm in Iosevka with the
-   phase palette, no scrollbar, padding that follows the style.
-   `~/.config/mojave/app-defaults/XTerm` exists.
-2. Put `XTerm*background: red` in ~/.Xresources and `xrdb -merge
-   ~/.Xresources`. Expect: new xterms are red; Mojave's file doesn't override
-   it. Remove the line again.
-3. `mojavectl phase set night`, open a new xterm: dark palette; `daylight`: light.
+1. On a fresh account, `super + Return`. Expect: alacritty in Iosevka with the
+   phase palette, a slightly see-through background (94 %), padding that
+   follows the style. `~/.config/mojave/alacritty/alacritty.toml` and
+   `phase.toml` next to it exist.
+2. Put `[colors.primary]` with `background = "#ff0000"` in
+   ~/.config/alacritty/alacritty.toml. Expect: the open terminal turns red
+   (alacritty reloads it); Mojave's file doesn't override it. Remove it again.
+3. `mojavectl phase set night`: the open terminal turns dark within a few
+   seconds; `daylight`: light.
+4. Settings › Appearance › Transparency: drag App backgrounds to 60 %. Expect:
+   the terminal and the Files, Monitor and Settings backgrounds show the
+   wallpaper through them while text stays solid; 100 % makes them opaque.
+   With picom stopped (`pkill picom`) Files, Monitor and Settings turn opaque.
 
 ## 20. Interface styles in the session
 

@@ -32,7 +32,7 @@ It installs:
 
   - packages: doas dbus gtk4 bspwm sxhkd picom xorg-minimal
     xf86-video-scfb xrandr libXrandr xinput setxkbmap libXScrnSaver
-    xdg-utils shared-mime-info xterm maim xclip libXext slock
+    xdg-utils shared-mime-info alacritty maim xclip libXext slock
     fusefs-exfat fusefs-ntfs plex-ttf iosevka dejavu adwaita-icon-theme
     hicolor-icon-theme
   - the Mojave binaries, mojave-session and mojave-supervise in
@@ -89,7 +89,7 @@ session bus. By hand:
     mojavectl generate bspwm --write
     mojavectl generate sxhkd --write
     mojavectl generate picom --write
-    mojavectl generate xterm --write
+    mojavectl generate alacritty --write
     export MOJAVE_SESSION_ID="$(date +%s).$$"
     exec dbus-launch --exit-with-session bspwm -c ~/.config/mojave/bspwmrc
 
@@ -113,8 +113,16 @@ mojaved draws the wallpaper for each monitor onto the root window, natively
 appearance.renderer (auto, gl, vulkan, cairo) picks the GTK renderer;
 auto uses cairo when the X server has no DRI3 or no /dev/dri render node.
 
-xterm gets the phase palette from ~/.config/mojave/app-defaults/XTerm;
-your own X resources take precedence.
+The terminal is alacritty, started with ~/.config/mojave/alacritty/alacritty.toml.
+That file loads the phase palette, font and background opacity from phase.toml
+next to it (mojaved rewrites it as the phase changes), then your own
+~/.config/alacritty/alacritty.toml, so your settings take precedence.
+
+Settings › Appearance › Transparency sets how opaque the backgrounds of the
+terminal and of Files, Monitor and Settings are (30–100 %, default 94 %); text
+stays solid. It needs picom; without a compositor the windows stay opaque.
+
+    mojavectl config set appearance.background_opacity 85
 
 Interface styles
 ----------------
